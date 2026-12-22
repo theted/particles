@@ -13,7 +13,10 @@ struct Render {
   cursor: vec4f,   // xyz cursor position
   eye: vec4f,      // xyz camera position, w distance to the orbit target
   streak: vec4f,   // length (seconds of motion), half width px
-  extra: vec4f,    // fade with age (0 or 1), depth-of-field aperture (world units), focus distance
+  extra: vec4f,    // fade with age (0 or 1), depth-of-field aperture, focus distance, field grid half size
+  light: vec4f,    // w = 0: unit direction to the sun. w = 1: position of a lamp
+  lightColor: vec4f, // rgb times brightness, w ambient light
+  lit: vec4f,      // switches (0 or 1): light, shadows, occlusion
 }
 
 @group(0) @binding(0) var<uniform> R: Render;
@@ -21,6 +24,11 @@ struct Render {
 @group(0) @binding(2) var<storage, read> vel: array<vec4f>; // w: age, 0 to 1 over a lifetime
 // Read only in the image colour mode: w holds the colour of the pixel a particle was seeded on.
 @group(0) @binding(3) var<storage, read> home: array<vec4f>;
+
+// From field.wgsl: x the share of light that arrives, y the share that gets on to the eye.
+@group(0) @binding(4) var shade: texture_3d<f32>;
+@group(0) @binding(5) var crowd: texture_3d<f32>; // w: density, the whole swarm weighing 1
+@group(0) @binding(6) var fieldSampler: sampler;
 
 struct VOut {
   @builtin(position) clip: vec4f,
@@ -32,6 +40,31 @@ fn ramp(t: f32) -> vec3f {
   let x = clamp(t, 0.0, 1.0) * 2.0;
   if (x < 1.0) { return mix(R.colorA.rgb, R.colorB.rgb, x); }
   return mix(R.colorB.rgb, R.colorC.rgb, x - 1.0);
+}
+
+// The light on a particle. The cloud scatters more of it onward than back (Henyey-Greenstein,
+// g = 0.35), so its thin edges glow when the light is behind them.
+fn lighting(p: vec3f) -> vec3f {
+  var s = vec2f(1.0);
+  if (R.lit.y + R.lit.z > 0.0) {
+    s = textureSampleLevel(shade, fieldSampler, p / R.extra.w * 0.5 + 0.5, 0.0).xy;
+  }
+  var c = vec3f(1.0);
+  if (R.lit.x > 0.0) {
+    var to = R.light.xyz;
+    var strength = 1.0;
+    if (R.light.w > 0.5) { // a lamp fades with distance: 1 at a distance of 1
+      to = R.light.xyz - p;
+      let r2 = dot(to, to);
+      to *= inverseSqrt(max(r2, 1e-8));
+      strength = 1.15 / (0.15 + r2);
+    }
+    let onward = dot(-to, normalize(R.eye.xyz - p));
+    let phase = 0.8775 / pow(1.1225 - 0.7 * onward, 1.5);
+    let arrives = select(1.0, s.x, R.lit.y > 0.0);
+    c = R.lightColor.w + R.lightColor.rgb * (strength * phase * arrives);
+  }
+  return c * select(1.0, s.y, R.lit.z > 0.0);
 }
 
 fn colorOf(i: u32, p: vec4f, v4: vec4f) -> vec3f {
@@ -52,8 +85,14 @@ fn colorOf(i: u32, p: vec4f, v4: vec4f) -> vec3f {
       let bits = bitcast<u32>(home[i].w);
       if (bits == 0u) { c = ramp(p.w); } else { c = pow(unpack4x8unorm(bits).rgb, vec3f(2.2)) * 1.6; }
     }
+    case 7u: {
+      // Density on a log scale: 1 is a swarm spread evenly through a ball of radius 1.
+      let d = textureSampleLevel(crowd, fieldSampler, p.xyz / R.extra.w * 0.5 + 0.5, 0.0).w * 4.18879;
+      c = ramp(log(1.0 + d) / range);
+    }
     default: { c = ramp(p.w); }
   }
+  if (R.lit.x + R.lit.z > 0.0) { c *= lighting(p.xyz); }
   // Fade in at birth and out before death, so respawning particles don't pop.
   var fade = 1.0;
   if (R.extra.x > 0.0) { fade = smoothstep(0.0, 0.1, v4.w) * (1.0 - smoothstep(0.8, 1.0, v4.w)); }

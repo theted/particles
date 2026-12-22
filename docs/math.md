@@ -15,9 +15,11 @@ and $\Delta t$ the length of one substep. File references point at the code that
 - [Obstacles: signed distances](#obstacles-signed-distances)
 - [Magnetic fields: the Boris push](#magnetic-fields-the-boris-push)
 - [Lifetimes and emitters](#lifetimes-and-emitters)
+- [Particles that sense each other](#particles-that-sense-each-other)
 - [Seed shapes: sampling](#seed-shapes-sampling)
 - [Camera and the 3D cursor](#camera-and-the-3d-cursor)
 - [Drawing particles](#drawing-particles)
+- [Light, shadow and occlusion](#light-shadow-and-occlusion)
 - [Depth of field](#depth-of-field)
 - [Trails](#trails)
 - [Bloom and tonemapping](#bloom-and-tonemapping)
@@ -352,6 +354,53 @@ In the renderer, a particle fades in over the first 10% of its life and out over
 $\text{smoothstep}(0, 0.1, \text{age})\,(1 - \text{smoothstep}(0.8, 1, \text{age}))$. Without that, births
 and deaths would pop.
 
+## Particles that sense each other
+
+`src/sim/field.wgsl`
+
+A million particles make $5\times10^{11}$ pairs, so particles never look at each other. They are added up on a grid
+of $n^3$ cells ($96^3$ by default) around the origin, and read back what the grid knows at their own position.
+
+**Deposit.** Each particle belongs to the 8 cells around it with trilinear weights. Instead of 8 atomic adds, it
+makes one, to a cell picked at random with those weights as the odds: right on average, and there are plenty of
+particles to average over. The random numbers depend on the particle alone, so a resting swarm doesn't flicker.
+Above a million particles, every $k$-th one stands for the rest. A 1-2-1 blur along each axis smooths the result
+into a density $\rho$ (the whole swarm weighs 1) and a momentum density $\mathbf m$.
+
+**Gravity** is the gradient of a potential that solves Poisson's equation with open space all around:
+
+$$
+\nabla^2\varphi = 4\pi\rho, \qquad \mathbf a = -G\,\nabla\varphi
+$$
+
+Relaxing a grid settles short distances quickly and long ones very slowly, so this starts coarse. The density is
+halved down to $12^3$ cells, few enough to add up every pair exactly, which also gets the open boundary right. Then
+each finer level interpolates the coarse potential and only relaxes its own fine detail, with red-black
+Gauss-Seidel sweeps.
+
+Interpolation needs one correction. Every fine centre sits a quarter of the way between coarse ones, where a
+straight line misses a curve by $\tfrac12\cdot\tfrac14\cdot\tfrac34\,H^2\varphi''$ along each axis. The three axes
+add up to the Laplacian, which is known, so with $H = 2h$ the error is exactly removable:
+
+$$
+\varphi_{\text{fine}} = \text{interpolated} - \tfrac38\,h^2\cdot 4\pi\rho
+$$
+
+Without it the sweeps spread the error out and gravity comes out 6% too weak. With it, the force of a uniform ball
+is within about 2% of the exact answer. Outside the grid, the pull at its edge carries on falling as $1/r^2$.
+
+**Pressure** pushes away from crowded places: $\mathbf a = -K\,\nabla\rho\,\big(1/(\rho + \rho_0) + 1/\rho_1\big)$. The
+first term is an isothermal gas, with $\rho_0$ keeping lone particles calm. The second stiffens it at high density,
+so a collapse stops before everything lands in a few pixels.
+
+**Flocking** eases a particle toward the mean velocity around it, $\bar{\mathbf v} = \mathbf m / \rho$, and **cruising**
+toward a set speed along its own heading. Both use the exact solution over a frame,
+$\mathbf v \leftarrow \mathbf v + (\bar{\mathbf v} - \mathbf v)(1 - e^{-kt})$, so no rate is too high to be stable.
+
+**Colliding galaxies** start in balance: at distance $r$ from the centre of its disc a particle moves at
+$\sqrt{M(r)/r}$, with $M(r)$ the mass within $r$. The two discs approach at about half their escape speed, so they
+swing past each other and fall back.
+
 ## Seed shapes: sampling
 
 `src/sim/seed.wgsl`
@@ -514,6 +563,30 @@ $\tfrac12 + (|\mathbf p - \mathbf e| - d)/R$, cursor distance $|\mathbf p - \mat
 random tag, with $R$ the colour range. "Direction" maps $\hat{\mathbf v}$ to RGB as $\hat{\mathbf v}/2 + 1/2$.
 Every particle's brightness is also scaled by $0.6 + 0.8\,\text{tag}$, which reads as texture.
 
+## Light, shadow and occlusion
+
+`src/sim/field.wgsl` (`shade`), `src/render/particles.wgsl` (`lighting`)
+
+The density grid also says how much swarm lies between two points. By Beer and Lambert's law, the share of light
+that gets through is
+
+$$
+T = \exp\!\Big(-\sigma \int \rho\,ds\Big)
+$$
+
+For each cell of a half-size grid, 24 steps toward the light give the shadow and 24 toward the eye the occlusion.
+Particles look both up. Occlusion is what makes a cloud look solid: additive light can't cover anything, but a
+particle deep behind others now sends less of its light to the eye, and nothing needs sorting.
+
+A cloud passes on more light than it throws back. The Henyey-Greenstein phase function with $g = 0.35$, scaled to
+average 1, makes thin edges glow when the light is behind them:
+
+$$
+p(\theta) = \frac{1 - g^2}{(1 + g^2 - 2g\cos\theta)^{3/2}}
+$$
+
+A lamp or a star fades as $1.15/(0.15 + r^2)$: an inverse square that stays finite at the source.
+
 ## Depth of field
 
 `src/render/particles.wgsl` (`blurRadius`)
@@ -547,13 +620,23 @@ $$
 
 - A particle that stays still converges to brightness $I/(1 - d)$, the geometric series. That is why long
   trails need a lower intensity.
-- A trail's half-life in frames is $\ln\tfrac12 / \ln d$: 3 frames at $d = 0.8$, 23 at 0.97, 46 at 0.985
-  (0.77 s at 60 fps).
+- The trail setting is the decay over a 60th of a second. A frame that took $t$ seconds uses $d^{60t}$, so a
+  trail lasts as long on a 144 Hz display as on a 60 Hz one. Its half-life is $\ln\tfrac12 / \ln d$ of those
+  60ths: 3 at $d = 0.8$, 23 at 0.97, 46 at 0.985 (0.77 s).
 - $\epsilon = 0.0015$ is there because of half precision. fp16 has a 10-bit mantissa, so values are spaced
   about $2^{-10}$ apart relative to their size. When $d$ is close to 1, $d\cdot A$ rounds back to $A$ for small
   $A$, and faint trails would never fade. Subtracting $\epsilon$ guarantees they reach zero.
 
 "Clear on orbit" sets $d = 0$ while the camera moves, because accumulated pixels belong to the old viewpoint.
+
+On its own, a change of $d$ would change the brightness too: at $d = 0.9$ a still picture is ten times brighter than
+one frame of it. So each frame's particles are scaled by $(1 - d_{\text{last}})/(1 - d)$, where $d_{\text{last}}$ is the
+decay the previous frame really got. That adds what the last frame lost, and the picture settles at $I/(1 - d)$ at
+any frame rate, while orbiting too. A frame drawn without trails also gets $\epsilon/(1 - d)$ taken off, which is
+what the fade would have cost it by then.
+
+Points and streaks have a width in pixels, while the swarm grows with the window. Their intensity is scaled by the
+window height squared (1 at 860 CSS pixels), so a phone isn't blown out and a large monitor isn't dim.
 
 ## Bloom and tonemapping
 
@@ -582,6 +665,8 @@ $$
 This compresses unbounded HDR values into $[0, 1]$ with a gentle shoulder: dense cores saturate toward white
 instead of clipping to flat colour. The result is encoded with the sRGB transfer function
 ($12.92c$ below $0.0031308$, otherwise $1.055c^{1/2.4} - 0.055$), because the canvas format is not sRGB.
+Interleaved gradient noise of up to half a level is added before the screen rounds to 8 bits, so dim glows don't
+show as bands.
 
 ## Why the simulation is memory-bound
 

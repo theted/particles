@@ -27,6 +27,7 @@ import {
   type Pin,
 } from './params';
 import { Renderer, type Marker } from './render/draw';
+import { fieldNeeds } from './sim/field';
 import { ParticleSystem } from './sim/particles';
 import { imageSamples, loadTextFont, textSamples } from './sim/sample';
 import { countLabel, stats, Ui } from './ui';
@@ -314,8 +315,7 @@ async function main() {
       params.pins.list.push({ ...base, tool });
       changed();
       ui.refresh();
-      const what = tool === SHIELD_TOOL ? 'shield' : `${TOOL_NAMES[tool].toLowerCase()} attractor`;
-      chrome.toast(`Pinned ${what} ${params.pins.list.length} of ${MAX_PINS}`);
+      chrome.toast(`Pinned: ${TOOL_NAMES[tool].toLowerCase()} (${params.pins.list.length} of ${MAX_PINS})`);
     },
     removePin() {
       if (!params.pins.list.length) return;
@@ -532,6 +532,7 @@ async function main() {
     const pins = p.pins.list.map((pin) => ({ ...rotateY(pin, pinAngle), tool: pin.tool }));
 
     const encoder = device.createCommandEncoder({ label: 'frame' });
+    const needs = fieldNeeds(p, running);
     if (running) {
       particles.update(p, {
         dt: simDt,
@@ -543,15 +544,19 @@ async function main() {
         axis: camera.forward,
         pins,
         frame: frameNumber++,
+        needs,
       });
-      particles.step(encoder, timer?.sim);
     }
+    // Shadows and occlusion follow the light and the camera even while paused.
+    const field = needs.any ? { params: p, needs, dt: simDt / Math.max(p.sim.substeps, 1), eye: camera.eye, cursor } : null;
+    if (field || running) particles.compute(encoder, field, running, timer?.sim);
     if (p.camera.follow || frameAfter) particles.requestCentroid(encoder);
     renderer.render(encoder, context.getCurrentTexture().createView(), particles, {
       params: p,
       camera,
       cursor,
-      trailDecay: p.render.clearOnCamera && camera.moving ? 0 : p.render.trail,
+      dt,
+      clearTrails: p.render.clearOnCamera && camera.moving,
       markers: photo ? [] : markers(cursorOn, pins),
       pixelScale,
       timer,
@@ -559,7 +564,7 @@ async function main() {
     timer?.resolve(encoder);
     device.queue.submit([encoder.finish()]);
     particles.collectCentroid();
-    timer?.collect(running);
+    timer?.collect(running || needs.any);
   }
 
   let hudAge = 0;

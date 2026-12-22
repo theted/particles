@@ -29,11 +29,15 @@ GPU does the rest.
 - **Add physics**: magnetic fields (uniform, dipole, a wire) acting on charged particles, obstacles (a floor,
   a sphere, a torus), and lifetimes. Particles that age out, fall past an event horizon or leave the bounds
   are born again at their home, the cursor or a pin.
+- **Let them sense each other**: self-gravity, pressure, flocking and a cruising speed. Galaxies collide and
+  merge, clouds collapse into discs, flocks wheel around a roost. The cost hardly grows with the particle count.
+- **Light them** with a sun, a star in the middle or a lamp on the cursor. The swarm casts shadows on itself, and
+  its near side hides its far side.
 - **Film it**: views saved in links, double-click to orbit a point, Z to frame the swarm, a cinematic tour that
   can also walk through the presets, and depth of field.
 - **Choose a look**: 1-pixel points, soft sprites or motion streaks, added together in HDR with
   trails, bloom and a filmic tonemap. Colour particles by speed, direction, depth, distance to the
-  cursor, or a palette.
+  cursor, density, or a palette.
 - **Scale** from 64 thousand to 16 million particles. Brightness is normalized, so more particles
   add detail, not glare.
 - **Share** a setup: every setting and the camera view live in the page URL. Copy the link, or save and load
@@ -41,9 +45,13 @@ GPU does the rest.
 - **Touch** works too: one finger steers, two orbit and pinch, three pan, a long press pins, and a double
   tap focuses.
 
-![The nine presets](docs/images/presets.jpg)
+![Self-gravity, light and flocking](docs/images/swarm.jpg)
 
-<sub>Presets, left to right: gravity well, galaxy, curl flow, light painting, sandbox, elastic torus,
+<sub>Colliding galaxies, Stellar nursery, Lantern and Murmuration.</sub>
+
+![Nine of the presets](docs/images/presets.jpg)
+
+<sub>Left to right: gravity well, galaxy, curl flow, light painting, sandbox, elastic torus,
 whirlpool, nebula, black hole.</sub>
 
 ## Run it
@@ -108,12 +116,13 @@ comes out intact. The console says when it does. Starting Chromium with `--use-a
 | `.` | Step one frame (pauses first) |
 | `R` / `M` | Reseed / morph to the selected shape |
 | `Z` / `F` / `C` | Frame the swarm / follow it / reset the view |
-| `V` | Start or stop the cinematic tour |
+| `V` / `A` | Start or stop the cinematic tour / auto-rotate |
 | `Backspace` / `X` | Remove the last pin / clear all pins |
 | `N` / `B` / `S` | Next preset / previous / shuffle |
 | `1` to `0` | The first ten presets |
 | `P` | Save an image |
-| `H` / `?` | Hide the whole interface / the controls card |
+| `H` / `?` | Hide the whole interface (`H` again or `Esc` brings it back) / the controls card |
+| `Shift` + `F` | Full screen |
 
 Arrow keys and `+` `−` act for as long as they are held, and move the camera rather than the scene: the
 right arrow walks the camera round to the right. While you steer, a small white dot marks the point the
@@ -151,10 +160,12 @@ no `H` key.
 | Forces | Falloff exponent (1/rᵏ), softening, gravity, drag, max speed, turbulence (strength, scale, speed), home spring |
 | Flow field | A strange attractor, vortex ring or flow past a sphere that carries the particles, and its speed |
 | Magnetic field | Uniform, dipole or wire; strength, axis, and how charge is shared out (all the same, ±, or a spread) |
+| Between particles | Self-gravity (negative pushes apart), pressure, flocking, cruise speed, and the size and detail of the grid they run on |
 | Lifetime & emitter | Lifetime (0: forever), where particles are born again (home, cursor, pins), emit speed, direction, outward mix and spread, event horizon radius |
 | Bounds & obstacle | None, wrap, bounce in a box or sphere, or respawn outside a sphere; restitution; a floor, sphere or torus obstacle with size and friction |
-| Render | Points, sprites or streaks, sprite size, streak length and width, intensity per million particles, exposure, trail length, colour mode (speed, direction, depth, cursor distance, palette, age, image colours) and range, palette, resolution scale, cursor rings |
+| Render | Points, sprites or streaks, sprite size, streak length and width, intensity per million particles, exposure, trail length, colour mode (speed, direction, depth, cursor distance, palette, age, image colours, density) and range, palette, resolution scale, cursor rings |
 | Bloom | Threshold, intensity, radius |
+| Light & shadow | No light, a sun, a star in the centre or a lamp on the cursor; its direction, colour and brightness, ambient light, shadow and occlusion strength |
 | Camera | Field of view, auto-rotate, damping, follow the swarm, tour speed and seconds per preset, depth of field aperture and focus offset, frame the swarm |
 | Performance | Frame rate graph, frame time, GPU time for the simulation and the drawing |
 | Save & share | Copy link, save JSON, load JSON |
@@ -187,6 +198,7 @@ every frame
 | `src/params.ts` | Every setting in one object: defaults, presets, URL hash encoding |
 | `src/sim/particles.ts` | GPU buffers, compute pipelines, uniform packing, centroid readback |
 | `src/sim/step.wgsl` | Forces, flow fields, magnetism, obstacles, lifetimes and integration |
+| `src/sim/field.ts`, `field.wgsl` | The swarm added up on a grid: self-gravity, pressure, flocking, shadows, occlusion |
 | `src/sim/seed.wgsl` | Seed shapes and morph targets |
 | `src/sim/sample.ts` | Text and images turned into sample points for the seed shader |
 | `src/sim/random.wgsl` | PCG random numbers, shared by the seed and step shaders |
@@ -218,6 +230,7 @@ automatically.
 - the damped spring behind morphing
 - obstacles as signed distances, and the Boris push for magnetic fields
 - lifetimes and respawning
+- particles that sense each other: the grid, the gravity solver, flocking and light
 - uniform sampling of shapes, the chaos game, the Hopf fibration, and projecting onto implicit surfaces
 - framing the swarm, the camera tour, and thin-lens depth of field
 - trail half-lives and the fp16 fade
@@ -239,6 +252,10 @@ At 4M particles the simulation moves about 100 GB/s, close to that machine's mem
 math is cheap; reading and writing 64 to 80 bytes per particle per frame is not. For the same reason the
 optional physics is nearly free. On the Galaxy preset at 4M, switching on a magnetic field, an obstacle, the
 shield, lifetimes and a flow field all at once takes the simulation from 2.7 to 2.9 ms.
+
+What particles know of each other comes from a grid, so its cost is mostly fixed. On Galaxy, self-gravity with
+pressure adds 1.7 ms to the simulation at 1M particles and 2.1 ms at 4M. Shadows with occlusion add 1 ms at 1M.
+Switched off, they cost nothing.
 
 ## Development
 

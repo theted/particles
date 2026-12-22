@@ -4,13 +4,16 @@ import randomCode from './random.wgsl?raw';
 import seedCode from './seed.wgsl?raw';
 import stepCode from './step.wgsl?raw';
 import { shaderModule } from '../gpu/device';
+import { SwarmField, type FieldFrame, type FieldNeeds } from './field';
 import { MAX_PINS, type Params, type Pin } from '../params';
 
 const WORKGROUP = 256;
 const CENTROID_GROUPS = 64;
-const SIM_VEC4S = 14;
+const SIM_VEC4S = 15;
 const SIM_FLOATS = SIM_VEC4S * 4 + 32 * 4;
 const SHIELD = 3;
+const MAX_SUBSTEPS = 8;
+const ALL_FEATURES = '11111';
 /** Most points a text or image shape is sampled from (1 MiB). */
 export const MAX_SAMPLES = 1 << 16;
 
@@ -47,6 +50,8 @@ export interface SimFrame {
   pins: Pin[];
   /** Counts frames, to vary the random numbers of respawning particles. */
   frame: number;
+  /** What the settings ask of the swarm's field. */
+  needs: FieldNeeds;
 }
 
 const unit = (v: { x: number; y: number; z: number }, scale = 1): [number, number, number] => {
@@ -66,6 +71,8 @@ export class ParticleSystem {
   centroid: [number, number, number] | null = null;
   /** RMS distance of that sample from its mean. */
   spread = 0;
+  /** The swarm summed up on a grid: what particles know of each other. */
+  readonly field: SwarmField;
   /** Counts completed centroid readbacks, so a caller can wait for a fresh one. */
   measurements = 0;
 
@@ -82,10 +89,11 @@ export class ParticleSystem {
   private readonly stepAll: GPUComputePipeline;
   /** Step variants by feature key (see `stepDescriptor`); null while one is compiling. */
   private readonly stepVariants = new Map<string, GPUComputePipeline | null>();
-  private stepKey = '1111';
+  private stepKey = ALL_FEATURES;
   private readonly seedPipeline: GPUComputePipeline;
   private readonly centroidPipeline: GPUComputePipeline;
-  private stepGroup!: GPUBindGroup;
+  private stepGroup?: GPUBindGroup;
+  private stepGroupFor = '';
   private seedGroup!: GPUBindGroup;
   private centroidGroup!: GPUBindGroup;
   private centroidPending = false;
@@ -95,6 +103,7 @@ export class ParticleSystem {
   private samplePixel = 0;
 
   constructor(private readonly device: GPUDevice, count: number) {
+    this.field = new SwarmField(device);
     const uniform = (label: string, size: number) =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.simUniform = uniform('sim params', SIM_FLOATS * 4);
@@ -131,11 +140,19 @@ export class ParticleSystem {
     });
     this.stepGroupLayout = device.createBindGroupLayout({
       label: 'step',
-      entries: [storage(0, 'uniform'), storage(1, 'storage'), storage(2, 'storage'), storage(3, 'read-only-storage')],
+      entries: [
+        storage(0, 'uniform'),
+        storage(1, 'storage'),
+        storage(2, 'storage'),
+        storage(3, 'read-only-storage'),
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: {} },
+      ],
     });
     this.stepLayout = device.createPipelineLayout({ bindGroupLayouts: [this.stepGroupLayout] });
-    this.stepAll = device.createComputePipeline(this.stepDescriptor('1111'));
-    this.stepVariants.set('1111', this.stepAll);
+    this.stepAll = device.createComputePipeline(this.stepDescriptor(ALL_FEATURES));
+    this.stepVariants.set(ALL_FEATURES, this.stepAll);
     this.seedPipeline = compute('seed.wgsl', randomCode + seedCode);
     this.centroidPipeline = compute('centroid.wgsl', centroidCode);
     this.allocate(count);
@@ -157,7 +174,6 @@ export class ParticleSystem {
         layout,
         entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })),
       });
-    this.stepGroup = group(this.stepGroupLayout, [this.simUniform, this.pos, this.vel, this.home]);
     this.seedGroup = group(this.seedPipeline.getBindGroupLayout(0), [
       this.seedUniform,
       this.pos,
@@ -168,13 +184,13 @@ export class ParticleSystem {
     this.centroidGroup = group(this.centroidPipeline.getBindGroupLayout(0), [this.pos, this.partial, this.centroidUniform]);
   }
 
-  /** A step pipeline with the features in `key` (FLOW, MAGNETIC, OBSTACLES, RESPAWN as 0/1). */
+  /** A step pipeline with the features in `key` (FLOW, MAGNETIC, OBSTACLES, RESPAWN, SWARM as 0/1). */
   private stepDescriptor(key: string): GPUComputePipelineDescriptor {
-    const [FLOW, MAGNETIC, OBSTACLES, RESPAWN] = [...key].map(Number);
+    const [FLOW, MAGNETIC, OBSTACLES, RESPAWN, SWARM] = [...key].map(Number);
     return {
       label: `step ${key}`,
       layout: this.stepLayout,
-      compute: { module: this.stepModule, entryPoint: 'main', constants: { FLOW, MAGNETIC, OBSTACLES, RESPAWN } },
+      compute: { module: this.stepModule, entryPoint: 'main', constants: { FLOW, MAGNETIC, OBSTACLES, RESPAWN, SWARM } },
     };
   }
 
@@ -222,7 +238,7 @@ export class ParticleSystem {
     const s = this.sim;
     const [radial, swirl] = toolForce(p.cursor.tool, p.cursor.strength, p.cursor.swirlPull, f.invert);
     const shield = p.cursor.tool === SHIELD ? p.cursor.radius : 0;
-    const substeps = Math.max(1, Math.round(p.sim.substeps));
+    const substeps = Math.min(Math.max(1, Math.round(p.sim.substeps)), MAX_SUBSTEPS);
     const pins = f.pins.slice(0, MAX_PINS);
     const { emit, magnetic, collider } = p;
     // One vec4 per line, in the order of struct Sim in step.wgsl.
@@ -240,6 +256,7 @@ export class ParticleSystem {
     s.set([...unit(emit.direction), emit.outward], 44);
     s.set([magnetic.charge, f.frame % (1 << 24), emit.horizon, p.shape.spin], 48);
     s.set([f.dt / substeps, substeps, this.count, pins.length], 52);
+    s.set([f.needs.forces ? 1 : 0, p.swarm.align, p.swarm.cruise, Math.max(p.swarm.reach, 0.1)], 56);
     pins.forEach((pin, j) => {
       const [pr, ps] = toolForce(pin.tool, p.pins.strength, p.pins.swirlPull, false);
       s.set([pin.x, pin.y, pin.z, pin.tool === SHIELD ? p.pins.radius : 0, pr, ps, 0, 0], SIM_VEC4S * 4 + j * 8);
@@ -249,12 +266,36 @@ export class ParticleSystem {
     const magnet = magnetic.mode !== 0 && magnetic.strength !== 0;
     const obstacles = collider.shape !== 0 || shield > 0 || pins.some((pin) => pin.tool === SHIELD);
     const respawn = emit.life > 0 || emit.horizon > 0 || p.bounds.mode === 4;
-    this.stepKey = [flow, magnet, obstacles, respawn].map(Number).join('');
+    const swarm = f.needs.forces || p.swarm.align > 0 || p.swarm.cruise > 0;
+    this.stepKey = [flow, magnet, obstacles, respawn, swarm].map(Number).join('');
   }
 
-  step(encoder: GPUCommandEncoder, timestampWrites?: GPUComputePassTimestampWrites): void {
-    this.device.queue.writeBuffer(this.simUniform, 0, this.sim);
-    this.dispatch(encoder, this.stepPipeline(), this.stepGroup, 'step', timestampWrites);
+  /** The step's bindings, rebuilt when the particle buffers or the field's textures change. */
+  private stepBindings(): GPUBindGroup {
+    const key = `${this.generation} ${this.field.generation}`;
+    if (!this.stepGroup || this.stepGroupFor !== key) {
+      this.stepGroupFor = key;
+      const buffers = [this.simUniform, this.pos, this.vel, this.home].map((buffer) => ({ buffer }));
+      this.stepGroup = this.device.createBindGroup({
+        layout: this.stepGroupLayout,
+        entries: [...buffers, this.field.accel, this.field.smooth, this.field.sampler].map((resource, binding) => ({ binding, resource })),
+      });
+    }
+    return this.stepGroup;
+  }
+
+  /** The frame's compute work: the field, if given one, then the step, if the simulation runs. */
+  compute(encoder: GPUCommandEncoder, field: FieldFrame | null, step: boolean, timestampWrites?: GPUComputePassTimestampWrites): void {
+    if (field) this.field.resize(field.params.swarm.detail);
+    const pass = encoder.beginComputePass({ label: 'simulate', timestampWrites });
+    if (field) this.field.encode(pass, this, field);
+    if (step) {
+      this.device.queue.writeBuffer(this.simUniform, 0, this.sim);
+      pass.setPipeline(this.stepPipeline());
+      pass.setBindGroup(0, this.stepBindings());
+      pass.dispatchWorkgroups(...dispatchSize(this.count));
+    }
+    pass.end();
   }
 
   /** Encodes a centroid measurement unless one is already being read back. */
@@ -299,14 +340,8 @@ export class ParticleSystem {
     }, () => (this.centroidPending = false));
   }
 
-  private dispatch(
-    encoder: GPUCommandEncoder,
-    pipeline: GPUComputePipeline,
-    group: GPUBindGroup,
-    label: string,
-    timestampWrites?: GPUComputePassTimestampWrites,
-  ): void {
-    const pass = encoder.beginComputePass({ label, timestampWrites });
+  private dispatch(encoder: GPUCommandEncoder, pipeline: GPUComputePipeline, group: GPUBindGroup, label: string): void {
+    const pass = encoder.beginComputePass({ label });
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroups(...dispatchSize(this.count));

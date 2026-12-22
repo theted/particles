@@ -9,6 +9,7 @@ override FLOW: bool = true;      // a flow field carries the particles
 override MAGNETIC: bool = true;  // the Lorentz force
 override OBSTACLES: bool = true; // collider shapes and shields
 override RESPAWN: bool = true;   // lifetimes, event horizons and respawn bounds
+override SWARM: bool = true;     // particles pull, push and follow each other, and cruise
 
 struct Sim {
   cursor: vec4f,       // xyz position, w > 0 while the cursor tool is on
@@ -25,6 +26,7 @@ struct Sim {
   emitDir: vec4f,      // xyz emit direction, w how much to emit outward instead
   extra: vec4f,        // charge mode, frame number, event horizon radius, seed spin
   step: vec4f,         // dt per substep, substeps, particle count, pin count
+  swarm: vec4f,        // forces on (0 or 1), alignment rate, cruise speed, half size of the field grid
   pins: array<vec4f, 32>, // pairs: (position xyz, shield radius), (radial strength, swirl strength, -, -)
 }
 
@@ -32,6 +34,10 @@ struct Sim {
 @group(0) @binding(1) var<storage, read_write> pos: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> vel: array<vec4f>;
 @group(0) @binding(3) var<storage, read> home: array<vec4f>;
+// The swarm summed up on a grid, from field.wgsl.
+@group(0) @binding(4) var fieldAccel: texture_3d<f32>;
+@group(0) @binding(5) var fieldFlowing: texture_3d<f32>; // momentum xyz, density w
+@group(0) @binding(6) var fieldSampler: sampler;
 
 const BOUNDS_WRAP = 1u;
 const BOUNDS_BOX = 2u;
@@ -183,6 +189,16 @@ fn obstacle(p: vec3f) -> vec4f {
   }
 }
 
+// Acceleration from the other particles. Outside the grid the whole swarm is far away, so the
+// pull at the edge carries on falling as 1/r².
+fn crowdPull(p: vec3f) -> vec3f {
+  let e = S.swarm.w;
+  let q = clamp(p, vec3f(-e), vec3f(e));
+  let a = textureSampleLevel(fieldAccel, fieldSampler, q / e * 0.5 + 0.5, 0.0).xyz;
+  let r2 = dot(p, p);
+  return a * select(1.0, dot(q, q) / r2, any(q != p));
+}
+
 struct Body {
   p: vec3f,
   v: vec3f,
@@ -245,6 +261,24 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nwg:
   var wind = vec3f(0.0);
   if (S.noise.x != 0.0) {
     wind = flow(p * S.noise.y + vec3f(0.0, 0.0, S.noise.z)) * (S.noise.x * 0.35);
+  }
+
+  // So does the pull of the other particles, which comes from a grid built once a frame.
+  if (SWARM && S.swarm.x > 0.0) { wind += crowdPull(p); }
+  // Flocking and cruising relax toward a target velocity. These are exact solutions over the
+  // frame, so no rate is too high for them.
+  let frameTime = dt * f32(substeps);
+  if (SWARM && S.swarm.y > 0.0) {
+    let m = textureSampleLevel(fieldFlowing, fieldSampler, p / S.swarm.w * 0.5 + 0.5, 0.0);
+    if (m.w > 1e-5 && all(abs(p) < vec3f(S.swarm.w))) {
+      v += (m.xyz / m.w - v0.xyz) * (1.0 - exp(-S.swarm.y * frameTime));
+    }
+  }
+  if (SWARM && S.swarm.z > 0.0) {
+    let speed = length(v);
+    rng = pcg(i ^ 0x5bd1e995u);
+    let heading = select(randDir(), v / max(speed, 1e-6), speed > 1e-3); // from rest: any way
+    v += heading * (S.swarm.z - speed) * (1.0 - exp(-2.0 * frameTime));
   }
 
   for (var s = 0u; s < substeps; s++) {

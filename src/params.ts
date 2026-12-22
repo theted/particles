@@ -28,6 +28,7 @@ export const SHAPES = {
   'Schwarz P': 18,
   Text: 19,
   Image: 20,
+  'Two galaxies': 21,
 };
 export const SHAPE_TEXT = 19;
 export const SHAPE_IMAGE = 20;
@@ -63,7 +64,15 @@ export const COLOR_MODES = {
   'Palette (random)': 4,
   Age: 5,
   'Image colours': 6,
+  'Density (log)': 7,
 };
+export const DENSITY_COLOR = 7;
+export const LIGHTS = { None: 0, Sun: 1, 'Star (centre)': 2, 'Lamp (cursor)': 3 };
+export const LIGHT_NONE = 0;
+export const LIGHT_SUN = 1;
+export const LIGHT_CURSOR = 3;
+/** Cells per side of the field grid. Each must halve evenly down to 12 or fewer. */
+export const DETAILS = { 'Coarse (64³)': 64, 'Normal (96³)': 96, 'Fine (128³)': 128 };
 export const MAX_PINS = 16;
 export const COUNTS = [1 << 16, 1 << 18, 1 << 19, 1 << 20, 1 << 21, 1 << 22, 1 << 23, 1 << 24];
 
@@ -82,6 +91,7 @@ export const PALETTES: Record<string, [RGB, RGB, RGB]> = {
   Dune: [rgb(0.45, 0.25, 0.12), rgb(0.9, 0.68, 0.4), rgb(1.0, 0.95, 0.85)],
   Orchid: [rgb(0.2, 0.1, 0.7), rgb(0.85, 0.2, 0.85), rgb(1.0, 0.75, 0.9)],
   Acid: [rgb(0.0, 0.3, 0.1), rgb(0.5, 1.0, 0.1), rgb(1.0, 1.0, 0.5)],
+  Merger: [rgb(1.0, 0.55, 0.2), rgb(0.75, 0.6, 0.75), rgb(0.25, 0.55, 1.0)],
 };
 
 /** The palette whose three colours these are, or 'Custom'. */
@@ -113,6 +123,7 @@ export function makeDefaults() {
       field: 0,
       fieldSpeed: 1,
     },
+    swarm: { gravity: 0, pressure: 0, align: 0, cruise: 0, reach: 3, detail: 96 },
     bounds: { mode: 0, size: 3, restitution: 0.5 },
     collider: { shape: 0, size: 1, friction: 0 },
     magnetic: { mode: 0, strength: 3, axis: { x: 0, y: 1, z: 0 }, charge: 0 },
@@ -141,6 +152,15 @@ export function makeDefaults() {
       colorC,
       resolution: 1,
       gizmos: true,
+    },
+    light: {
+      mode: 0,
+      direction: { x: 0.6, y: 0.8, z: 0.2 },
+      color: rgb(1, 0.95, 0.88),
+      brightness: 2,
+      ambient: 0.1,
+      shadow: 1,
+      occlusion: 0,
     },
     bloom: { enabled: true, threshold: 0.8, intensity: 0.6, radius: 1 },
     camera: {
@@ -567,6 +587,88 @@ export const PRESETS: Preset[] = [
       bloom: { intensity: 1 },
     },
   },
+  {
+    // Two discs held together by nothing but their own gravity. They swing past each other,
+    // draw out tidal tails and fall back.
+    name: 'Colliding galaxies',
+    group: 'Swarm',
+    patch: {
+      shape: { shape: 21, size: 1.1, spin: 1 },
+      swarm: { gravity: 1, pressure: 0.01, reach: 3.5 },
+      forces: { drag: 0 },
+      render: { trail: 0.7, intensity: 0.006, colorMode: 4, ...pal('Merger') },
+    },
+    view: [0.5, 0.7, 5, 0, 0, 0],
+  },
+  {
+    // A slowly turning cloud collapses under its own weight, and its spin flattens it to a disc.
+    name: 'Star birth',
+    group: 'Swarm',
+    patch: {
+      shape: { shape: 0, size: 1.7, spin: 0.7 },
+      swarm: { gravity: 2, pressure: 0.02, reach: 2.5 },
+      forces: { drag: 0.12, noise: 0.3, noiseScale: 1.3, noiseSpeed: 0.1 },
+      render: { trail: 0.7, intensity: 0.014, colorMode: 7, colorRange: 6, ...pal('Solar') },
+    },
+    view: [0.6, 0.6, 3.8, 0, 0, 0],
+  },
+  {
+    // Every particle steers with its neighbours, keeps up its speed and is drawn to the roost.
+    name: 'Murmuration',
+    group: 'Swarm',
+    patch: {
+      shape: { shape: 5, size: 0.5 },
+      cursor: { tool: 1, strength: 5 },
+      swarm: { pressure: 0.15, align: 16, cruise: 1.6 },
+      forces: { drag: 0, homeSpring: 2.2, noise: 2.5, noiseScale: 0.6, noiseSpeed: 0.3 },
+      render: { trail: 0.6, intensity: 0.03, colorRange: 3.2, ...pal('Sunset') },
+    },
+  },
+  {
+    name: 'Stellar nursery',
+    group: 'Light',
+    patch: {
+      shape: { shape: 5, size: 2 },
+      forces: { noise: 1.5, noiseScale: 0.5, noiseSpeed: 0.05, drag: 1.5, homeSpring: 0.25 },
+      light: { mode: 2, brightness: 2.5, ambient: 0.12, shadow: 6, occlusion: 3 },
+      render: { mode: 1, size: 0.02, intensity: 0.012, trail: 0, colorMode: 2, colorRange: 4, ...pal('Aurora') },
+      bloom: { threshold: 0.5, intensity: 1.2, radius: 1.5 },
+    },
+  },
+  {
+    // The cursor is the only light: carry it through the smoke.
+    name: 'Lamplight',
+    group: 'Light',
+    patch: {
+      shape: { shape: 5, size: 1.6 },
+      forces: { noise: 1.5, noiseScale: 0.7, noiseSpeed: 0.05, drag: 1.5, homeSpring: 0.3 },
+      light: { mode: 3, color: { r: 1, g: 0.72, b: 0.42 }, brightness: 3, ambient: 0.05, shadow: 5, occlusion: 2 },
+      render: { mode: 1, size: 0.012, intensity: 0.014, trail: 0.4, colorMode: 4, ...pal('Mono') },
+    },
+  },
+  {
+    name: 'Lantern',
+    group: 'Light',
+    patch: {
+      shape: { shape: 17, size: 1.4 },
+      cursor: { tool: 1, strength: 4, hover: true },
+      forces: { homeSpring: 5, drag: 2 },
+      light: { mode: 2, brightness: 3, ambient: 0.03, shadow: 3, occlusion: 4 },
+      render: { trail: 0.5, intensity: 0.1, colorMode: 4, ...pal('Ember') },
+      camera: { autoRotate: 0.1 },
+    },
+  },
+  {
+    name: 'Silk',
+    group: 'Light',
+    patch: {
+      shape: { shape: 8, size: 1.5 },
+      cursor: { tool: 2, strength: 4, swirlPull: 0.4, hover: true },
+      forces: { homeSpring: 5, drag: 2, noise: 1.4, noiseScale: 1.2, noiseSpeed: 0.3 },
+      light: { mode: 1, brightness: 2.5, ambient: 0.06, shadow: 2, occlusion: 3 },
+      render: { trail: 0.5, intensity: 0.08, colorMode: 4, ...pal('Orchid') },
+    },
+  },
 ];
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -588,7 +690,6 @@ export function mergeInto(target: Record<string, unknown>, src: unknown): void {
   }
 }
 
-/** The values in `current` that differ from `base`, as a nested patch. */
 /**
  * Whether two values are the same setting. The panel writes back what it shows: sliders snap
  * to their step in floating point (1.5 becomes 1.5000000000000002) and colours to 1/255.
@@ -601,6 +702,7 @@ function same(key: string, a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** The values in `current` that differ from `base`, as a nested patch. */
 export function diff(current: Record<string, unknown>, base: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(current)) {
@@ -625,6 +727,7 @@ export function applyPreset(params: Params, patch: ParamsPatch): void {
   params.pins.list = [];
   mergeInto(params, makeDefaults());
   mergeInto(params, patch);
+  sanitize(params);
   if (patch.sim?.count === undefined) params.sim.count = keep.count;
   params.render.resolution = keep.resolution;
   Object.assign(params.camera, { tour, tourPresets });
@@ -674,6 +777,20 @@ export function toHash(params: Params, view?: View, defaultView?: View): string 
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/** Whether a pin from a link or a file is one the app can use. */
+const isPin = (v: unknown): v is Pin =>
+  isObject(v) && [v.x, v.y, v.z].every(Number.isFinite) && Object.values(TOOLS).includes(v.tool as number);
+
+/**
+ * Brings settings from a link or a file into the range the app can run. mergeInto checks types
+ * only, and a bad pin would stop the frame loop while a huge number of substeps hangs the GPU
+ * (particles.ts caps those).
+ */
+export function sanitize(params: Params): void {
+  params.pins.list = params.pins.list.filter(isPin).slice(0, MAX_PINS);
+  if (!Object.values(DETAILS).includes(params.swarm.detail)) params.swarm.detail = DETAILS['Normal (96³)'];
+}
+
 /** Reads a hash into params, and returns the camera view it carries, if any. */
 export function fromHash(params: Params, hash: string): View | undefined {
   const s = hash.replace(/^#/, '');
@@ -682,6 +799,7 @@ export function fromHash(params: Params, hash: string): View | undefined {
     const bytes = Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
     const data = JSON.parse(new TextDecoder().decode(bytes));
     mergeInto(params, data);
+    sanitize(params);
     return viewOf(data);
   } catch {
     console.warn('Ignoring an unreadable URL hash');

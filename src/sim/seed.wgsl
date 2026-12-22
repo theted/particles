@@ -36,6 +36,39 @@ fn galaxy(s: f32) -> vec3f {
   return vec3f(cos(a) * r, y, sin(a) * r) + vec3f(gauss(), 0.0, gauss()) * s * 0.02;
 }
 
+// For a shape that starts in motion: its velocity, in place of the plain spin, and in w which
+// half of the palette the particle takes (1 or 2; 0: the shape doesn't move).
+var<private> launch: vec4f;
+
+// Two disc galaxies, half the swarm's mass each, tilted against each other and falling into a
+// near miss. The speeds balance a self-gravity of 1 (they scale with the square root of it):
+// inside a disc, the circular speed sqrt(M(r) / r) for the mass M(r) within r.
+fn twoGalaxies(s: f32) -> vec3f {
+  let side = select(-1.0, 1.0, rand() < 0.5);
+  let radius = 0.7 * s;
+  let bulge = rand() < 0.15;
+  let t = pow(rand(), 1.3);
+  let r = radius * (0.05 + 0.95 * t);
+  let a = rand() * TAU;
+  var p = vec3f(cos(a) * r, gauss() * radius * 0.02, sin(a) * r);
+  if (bulge) { p = vec3f(gauss(), gauss() * 0.7, gauss()) * radius * 0.1; }
+  let rho = max(length(p.xz), 1e-4);
+  let within = 0.5 * (0.15 * (1.0 - exp(-rho * rho / (0.02 * radius * radius))) + 0.85 * pow(clamp((rho / radius - 0.05) / 0.95, 0.0, 1.0), 0.769));
+  var v = vec3f(p.z, 0.0, -p.x) / rho * sqrt(within / sqrt(rho * rho + 0.01));
+  // A little random motion, or the disc is so cold that it rings.
+  v += vec3f(gauss(), gauss() * 0.5, gauss()) * 0.06;
+  // Tilt each disc about its own axis in the plane.
+  let tilt = select(-0.95, 0.45, side > 0.0);
+  let c = cos(tilt);
+  let sn = sin(tilt);
+  p = vec3f(p.x, c * p.y - sn * p.z, sn * p.y + c * p.z);
+  v = vec3f(v.x, c * v.y - sn * v.z, sn * v.y + c * v.z);
+  // Falling together at about half the escape speed, off centre, so they swing past each other,
+  // fall back and merge.
+  launch = vec4f(v + side * vec3f(-0.16, 0.0, 0.17) / sqrt(s), select(1.0, 2.0, side > 0.0));
+  return p + side * vec3f(1.15, 0.0, 0.1) * s;
+}
+
 fn torus(s: f32) -> vec3f {
   let major = s * 0.7;
   let minor = s * 0.25 * sqrt(rand());
@@ -304,6 +337,7 @@ fn shapePoint(shape: u32, s: f32) -> vec3f {
     case 16u: { p = dottedSphere(s); }
     case 17u: { p = implicit(s, false); }
     case 18u: { p = implicit(s, true); }
+    case 21u: { p = twoGalaxies(s); }
     default: { p = vec3f(gauss(), gauss(), gauss()) * s * 0.5; }
   }
   return p;
@@ -327,8 +361,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nwg:
   let p = h.xyz;
   let tangent = cross(vec3f(0.0, 1.0, 0.0), p);
   let axial = length(tangent);
-  let v = tangent / max(axial, 1e-6) * P.spin * smoothstep(0.0, 0.05 * P.size, axial);
-  pos[i] = vec4f(p, rand());
+  var v = tangent / max(axial, 1e-6) * P.spin * smoothstep(0.0, 0.05 * P.size, axial);
+  var tag = rand();
+  if (launch.w > 0.0) {
+    v = launch.xyz * P.spin;
+    tag = (tag + launch.w - 1.0) * 0.5;
+  }
+  pos[i] = vec4f(p, tag);
   // w: the particle's age as a fraction of its lifetime. It starts at 0, and step.wgsl staggers
   // it once lifetimes are on: the GPU compresses memory, and zeros move faster than noise.
   vel[i] = vec4f(v, 0.0);

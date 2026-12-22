@@ -5,8 +5,10 @@ import {
   COLLIDERS,
   COLOR_MODES,
   COUNTS,
+  DETAILS,
   EMIT_SOURCES,
   FIELDS,
+  LIGHTS,
   MAGNET_MODES,
   paletteName,
   PALETTES,
@@ -100,6 +102,14 @@ export class Ui {
     bind(forces, params.forces, 'noiseSpeed', { label: 'turb. speed', min: 0, max: 2, step: 0.01 });
     bind(forces, params.forces, 'homeSpring', { label: 'home spring', min: 0, max: 20, step: 0.05 });
 
+    const swarm = folder(0, 'Between particles');
+    bind(swarm, params.swarm, 'gravity', { label: 'self-gravity', min: -5, max: 5, step: 0.05 });
+    bind(swarm, params.swarm, 'pressure', { min: 0, max: 3, step: 0.01 });
+    bind(swarm, params.swarm, 'align', { label: 'flocking', min: 0, max: 20, step: 0.1 });
+    bind(swarm, params.swarm, 'cruise', { label: 'cruise speed', min: 0, max: 5, step: 0.05 });
+    bind(swarm, params.swarm, 'reach', { label: 'grid half size', min: 0.5, max: 10, step: 0.1 });
+    bind(swarm, params.swarm, 'detail', { label: 'grid detail', options: DETAILS });
+
     const field = folder(0, 'Flow field');
     bind(field, params.forces, 'field', { label: 'flow', options: FIELDS });
     bind(field, params.forces, 'fieldSpeed', { label: 'speed', min: 0, max: 4, step: 0.05 });
@@ -183,6 +193,15 @@ export class Ui {
         },
       );
     }
+
+    const light = folder(2, 'Light & shadow');
+    bind(light, params.light, 'mode', { label: 'light', options: LIGHTS });
+    bind(light, params.light, 'direction', { label: 'sun from', x: { min: -1, max: 1 }, y: { min: -1, max: 1 }, z: { min: -1, max: 1 } });
+    bind(light, params.light, 'color', { color: { type: 'float' } });
+    bind(light, params.light, 'brightness', { min: 0, max: 10, step: 0.05 });
+    bind(light, params.light, 'ambient', { min: 0, max: 1, step: 0.01 });
+    bind(light, params.light, 'shadow', { min: 0, max: 10, step: 0.05 });
+    bind(light, params.light, 'occlusion', { min: 0, max: 10, step: 0.05 });
 
     const bloom = folder(2, 'Bloom');
     bind(bloom, params.bloom, 'enabled');
