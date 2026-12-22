@@ -12,11 +12,16 @@
   width: var(--compass);
 }
 
+/* The panel's place at the edge is free while it is closed. */
+body.panel-hidden #nav {
+  right: var(--gap);
+}
+
 .compass {
   width: var(--compass);
   height: var(--compass);
   border-radius: 50%;
-  background: oklch(0.22 0.035 260 / 0.32);
+  background: oklch(0.19 0.035 218 / 0.36);
   transition: background-color var(--dur-2) var(--ease-glass);
 }
 
@@ -66,7 +71,7 @@
 }
 
 #nav-compass text {
-  fill: oklch(0.18 0.03 262);
+  fill: oklch(0.16 0.03 218);
   font: 700 11px var(--font-body);
   pointer-events: none;
 }
@@ -80,7 +85,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 4px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card);
 }
 
 #nav button {

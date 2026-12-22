@@ -9,11 +9,16 @@ and $\Delta t$ the length of one substep. File references point at the code that
 - [Orbits and the galaxy presets](#orbits-and-the-galaxy-presets)
 - [Swirl](#swirl)
 - [Turbulence: divergence-free noise](#turbulence-divergence-free-noise)
+- [Flow fields: strange attractors and fluids](#flow-fields-strange-attractors-and-fluids)
 - [Home spring and drag: a damped oscillator](#home-spring-and-drag-a-damped-oscillator)
 - [Bounds](#bounds)
+- [Obstacles: signed distances](#obstacles-signed-distances)
+- [Magnetic fields: the Boris push](#magnetic-fields-the-boris-push)
+- [Lifetimes and emitters](#lifetimes-and-emitters)
 - [Seed shapes: sampling](#seed-shapes-sampling)
 - [Camera and the 3D cursor](#camera-and-the-3d-cursor)
 - [Drawing particles](#drawing-particles)
+- [Depth of field](#depth-of-field)
 - [Trails](#trails)
 - [Bloom and tonemapping](#bloom-and-tonemapping)
 - [Why the simulation is memory-bound](#why-the-simulation-is-memory-bound)
@@ -40,6 +45,10 @@ forever, so a particle orbiting an attractor stays in orbit indefinitely.
 The drag factor $e^{-c\Delta t}$ is the exact solution of $\dot{\mathbf v} = -c\,\mathbf v$ over one step. It
 behaves the same at any frame rate, and it can never overshoot and reverse a particle the way
 $\mathbf v(1 - c\Delta t)$ can when $c\Delta t > 1$.
+
+In the shader the velocity update is split into two half kicks, $\mathbf v \leftarrow \mathbf v + \mathbf a\,\Delta t/2$
+twice. With no magnetic field that is the same update. With one, the magnetic rotation goes between the halves
+(see [the Boris push](#magnetic-fields-the-boris-push)).
 
 Speed is clamped to $|\mathbf v| \le v_{max}$ after the update. That is a safety valve for the near-singular
 centre of an attractor (see stability below), not physics.
@@ -169,6 +178,60 @@ magnitude to about 1, so the turbulence slider reads as an acceleration.
 
 The field is sampled once per frame rather than per substep: it changes too slowly for the difference to show.
 
+## Flow fields: strange attractors and fluids
+
+`src/sim/step.wgsl` (`fieldFlow`)
+
+A flow field is a velocity $\mathbf w(\mathbf p)$, not a force. Particles are **carried** by it: the position
+update becomes $\mathbf p \leftarrow \mathbf p + (\mathbf v + \mathbf w)\Delta t$, where $\mathbf v$ is the
+particle's own velocity, which forces and drag still act on. With inertia instead, particles would overshoot
+the attractor's thin sheets and leave. The velocity buffer stores $\mathbf v + \mathbf w$, so streaks and speed
+colouring show the motion you see. The next frame subtracts $\mathbf w$ again before integrating.
+
+**Strange attractors** are ODEs $\dot{\mathbf q} = F(\mathbf q)$ in their own units. Each is mapped into the scene
+by an affine change of variables, $\mathbf q = k\,\mathbf p + \mathbf c$. That turns its velocity into
+$\dot{\mathbf p} = F(\mathbf q)/k$, times a pace factor. $k$ and $\mathbf c$ fit each attractor into a radius of
+about 1.5 around the origin, and the pace sets about one unit a second. Systems written with $z$ up are turned
+so $z$ maps to the scene's $y$:
+
+| Field | $F(\mathbf q)$ |
+|---|---|
+| Lorenz | $(10(y - x),\ x(28 - z) - y,\ xy - \tfrac83 z)$ |
+| Thomas | $(\sin y - bx,\ \sin z - by,\ \sin x - bz)$, $b = 0.208186$ |
+| Halvorsen | $\dot x = -1.4x - 4y - 4z - y^2$, and cyclically |
+| Dadras | $(y - 3x + 2.7yz,\ 1.7y - xz + z,\ 2xy - 9z)$ |
+| Aizawa | $((z - 0.7)x - 3.5y,\ 3.5x + (z - 0.7)y,\ 0.6 + 0.95z - \tfrac{z^3}{3} - (x^2 + y^2)(1 + 0.25z) + 0.1zx^3)$ |
+| Rössler | $(-y - z,\ x + 0.2y,\ 0.2 + z(x - 5.7))$ |
+| Chen | $(35(y - x),\ -7x - xz + 28y,\ xy - 3z)$ |
+| Four-wing | $(0.2x + yz,\ 0.01x - 0.4y - xz,\ -z - xy)$ |
+
+Far from its basin a polynomial field grows without limit, so $|\mathbf w|$ is capped at the max speed like any
+other velocity.
+
+**Vortex ring.** Fluid circulates around a ring of radius 1 in the $xz$ plane. In the meridian plane through a
+particle, with $\mathbf d = (\rho - 1, y)$ its offset from the ring's core, the swirl is
+$\mathbf d^\perp \cdot 0.9/(|\mathbf d|^2 + 0.04)$: a softened line vortex. A downward stream of 0.45 is added on top,
+which is the ring's own drift seen from the ring. Smoke shows the ring as a doughnut with a stem.
+
+**Flow past a sphere.** Outside a sphere of radius $a$, potential flow is a uniform stream plus a doublet:
+
+$$
+\mathbf w = U\hat{\mathbf x} - \frac{U a^3}{2 r^3}\left(3(\hat{\mathbf x}\cdot\hat{\mathbf r})\,\hat{\mathbf r} - \hat{\mathbf x}\right)
+$$
+
+At $r = a$ the radial part is zero, so nothing crosses the surface. It is fastest at the equator ($\tfrac32 U$),
+and stops at the front and back. That formula has no meaning inside the sphere, and carried on there it gathers
+every particle inside into one point. That is a disaster for the renderer: a million points added into a few
+pixels serialise the blending, and frames take seconds. Inside, the flow is **Hill's spherical vortex** instead:
+
+$$
+\mathbf w = -\frac{3U}{2a^2}\left( (a^2 - x^2 - 2\varpi^2)\,\hat{\mathbf x} + x\,\boldsymbol\varpi \right)
+$$
+
+Here $\boldsymbol\varpi = (0, y, z)$ is the offset from the axis. At $r = a$ it equals the outside flow exactly, and
+like it, it is divergence-free. Particles caught inside circle forever around a ring of radius $a/\sqrt2$,
+instead of piling up. When the sphere collider is on, its size sets $a$.
+
 ## Home spring and drag: a damped oscillator
 
 Each particle remembers a home position $\mathbf h$ on its seed shape. The home spring is Hooke's law
@@ -198,6 +261,96 @@ of 3 with drag 0.2 allows 15 units/s, under the 20 cap.
   (restitution).
 - **Bounce in a sphere**: project onto the sphere and reflect the outward normal component,
   $\mathbf v \leftarrow \mathbf v - (1 + e)(\mathbf v\cdot\hat{\mathbf n})\,\hat{\mathbf n}$ when $\mathbf v\cdot\hat{\mathbf n} > 0$.
+- **Respawn (sphere)**: a particle that leaves the sphere is born again at its source (see
+  [lifetimes](#lifetimes-and-emitters)).
+
+## Obstacles: signed distances
+
+`src/sim/step.wgsl` (`obstacle`, `collide`)
+
+Each obstacle is a signed distance function $s(\mathbf p)$: negative inside, with outward normal
+$\hat{\mathbf n} = \nabla s$:
+
+| Obstacle | $s(\mathbf p)$ |
+|---|---|
+| Floor at height $-h$ | $y + h$ |
+| Sphere of radius $R$ | $|\mathbf p| - R$ |
+| Torus, ring radius $R$ in the $xz$ plane, tube $0.3R$ | $\left|\mathbf p - R\,(\hat x_\rho, 0, \hat z_\rho)\right| - 0.3R$ |
+
+After each substep's position update, a particle with $s < 0$ is moved back to the surface,
+$\mathbf p \leftarrow \mathbf p - s\,\hat{\mathbf n}$. Then its velocity relative to the surface,
+$\mathbf u = \mathbf v - \mathbf v_{surface}$, is split into a normal part $u_n = \mathbf u\cdot\hat{\mathbf n}$
+and a tangential part. If $u_n < 0$ (moving in):
+
+$$
+\mathbf v \leftarrow \mathbf v_{surface} + (1 - \mu)(\mathbf u - u_n\hat{\mathbf n}) - e\,u_n\,\hat{\mathbf n}
+$$
+
+with friction $\mu$ and restitution $e$. Projecting onto the surface means even a fast particle never tunnels
+through the floor, which is a half-space. A thin shape can still be crossed in one substep, if the particle
+moves further than its thickness.
+
+**The shield** is a sphere around the 3D cursor with $\mathbf v_{surface}$ set to the cursor's velocity. That
+velocity is the change in cursor position per frame, smoothed with a 50 ms time constant. A still shield is a
+wall, and a moving one shoves particles along with it. **Pinned shields** are the same spheres, standing still.
+
+## Magnetic fields: the Boris push
+
+`src/sim/step.wgsl` (`magneticField`)
+
+A charged particle feels the Lorentz force $\mathbf a = q\,\mathbf v \times \mathbf B$ (charge per mass $q$). It
+turns the velocity without changing the speed. Adding $q\,\mathbf v\times\mathbf B\,\Delta t$ the Euler way
+lengthens $\mathbf v$ a little every step, so circles turn into outward spirals. The **Boris push**, the
+standard integrator in plasma codes, applies the rotation exactly between two half kicks of the other forces:
+
+$$
+\mathbf v^- = \mathbf v + \mathbf a\,\tfrac{\Delta t}{2},\qquad
+\mathbf t = q\mathbf B\,\tfrac{\Delta t}{2},\qquad
+\mathbf v' = \mathbf v^- + \mathbf v^- \times \mathbf t,\qquad
+\mathbf v^+ = \mathbf v^- + \mathbf v' \times \frac{2\mathbf t}{1 + |\mathbf t|^2}
+$$
+
+then $\mathbf v \leftarrow (\mathbf v^+ + \mathbf a\,\tfrac{\Delta t}{2})\,e^{-c\Delta t}$. The step from
+$\mathbf v^-$ to $\mathbf v^+$ is a rotation about $\mathbf B$ by $2\arctan(|\mathbf t|)$, so $|\mathbf v^+| = |\mathbf v^-|$.
+With $\mathbf B = 0$ it is the ordinary update.
+
+Fields, with $\mathbf m$ the axis times the strength:
+
+- **Uniform**: $\mathbf B = \mathbf m$. Particles circle the axis at the cyclotron frequency $q|\mathbf B|$,
+  and with a velocity along it they trace helices.
+- **Dipole** at the origin: $\mathbf B = (3(\mathbf m\cdot\hat{\mathbf r})\hat{\mathbf r} - \mathbf m)/r_s^3$,
+  softened as $r_s^2 = r^2 + \epsilon^2$. The field lines converge at the poles, so particles spiralling along
+  them get reflected back (a magnetic mirror) and bounce between the poles, the way the Van Allen belts trap
+  charge. The Aurora preset puts a sphere obstacle in the middle as the planet.
+- **Wire** along the axis through the origin: $\mathbf B = \mathbf m \times \mathbf r_\perp / (|\mathbf r_\perp|^2 + \epsilon^2)$,
+  circling it and falling off as $1/r$.
+
+Charge comes from each particle's random tag $u$: all $q = 1$ (same), $q = \pm1$ (mixed, so the two halves
+turn opposite ways), or $q = 2u - 1$ (spread, so every radius of gyration appears).
+
+## Lifetimes and emitters
+
+`src/sim/step.wgsl` (end of `main`)
+
+The velocity's spare fourth component holds an **age** that runs from 0 to 1 over the lifetime:
+$\text{age} \mathrel{+}= \Delta t_{frame}/T$. At 1 the particle is born again. So is a particle that falls
+within the event horizon of an attracting pin or the cursor, or that leaves "respawn" bounds. A respawn:
+
+- seeds the random numbers with the particle index and the frame number, so every rebirth differs;
+- places the particle at its source: its home, a small ball around the cursor, or a random pin;
+- gives it the seed shape's spin, plus an emit velocity
+  $s\cdot\text{normalize}\big(\text{mix}(\hat{\mathbf d}, \hat{\mathbf o}, k) + \sigma\,\hat{\mathbf r}\big)$.
+  Here $\hat{\mathbf d}$ is the emit direction, $\hat{\mathbf o}$ points outward from the source, $k$ is the
+  "outward" mix, and $\hat{\mathbf r}$ is a random direction scaled by the spread $\sigma$.
+
+Ages start at 0 and stay 0 while lifetimes are off. The first time a lifetime applies, an age of exactly 0 is
+replaced by a random one, so particles don't all expire together. Leaving them at 0 is about memory, not maths:
+the GPU compresses buffers, and on the test machine random ages in an otherwise constant slot made the whole
+step pass about 30% slower for a resting swarm (see [memory-bound](#why-the-simulation-is-memory-bound)).
+
+In the renderer, a particle fades in over the first 10% of its life and out over the last 20%:
+$\text{smoothstep}(0, 0.1, \text{age})\,(1 - \text{smoothstep}(0.8, 1, \text{age}))$. Without that, births
+and deaths would pop.
 
 ## Seed shapes: sampling
 
@@ -218,6 +371,68 @@ $2^{24}$ keeps every value exactly representable as a float in $[0, 1)$.
 - **Galaxy:** 15% of particles form a Gaussian bulge. The rest sit on three arms at angle
   $\theta = \tfrac{2\pi}{3}\,\text{arm} + 3.5\,t + \text{noise}/(1 + 3t)$, with $t = u^{1.3}$ the radial fraction.
   The angular spread narrows outward, and the disc gets thinner as $t$ grows.
+
+**Fractals by the chaos game.** An iterated function system is a set of contractions $f_i$, and its attractor
+is the one set $A = \bigcup_i f_i(A)$. Applying randomly chosen maps to any starting point converges to $A$
+geometrically. After $n$ halvings the point is within $2^{-n}$ of the set, so 24 iterations land within float
+precision, and each particle runs its own chain.
+- **Sierpinski tetrahedron:** four maps $\mathbf p \mapsto (\mathbf p + \mathbf c_i)/2$, with $\mathbf c_i$ the
+  corners of a regular tetrahedron on the unit sphere.
+- **Fern:** Barnsley's four affine maps, with probabilities 0.01, 0.85, 0.07 and 0.07. Each also turns its copy
+  about the stem (0.22, 0.6 and −0.6 rad), so the fronds spiral in 3D instead of lying flat.
+- **Menger sponge:** a filled sponge reads as a fuzzy cube, because particles add their light. So particles sit
+  on its *creases* instead. A cell of the level-2 sponge (9³ cells) is solid unless two of its base-3 digits are
+  1 at some level. A particle picks a random solid cell, one of its faces that is open to the air, and one of
+  that face's four edges. It keeps the edge only if the surface bends there: the neighbour along the edge is
+  empty, or the surface steps up. Otherwise it tries again.
+
+**Hopf fibration.** The Hopf map sends $S^3 \subset \mathbb C^2$ to $S^2$, and the points over each point of
+$S^2$ form a great circle of $S^3$. A point on $S^2$ at polar angle $\eta$ and azimuth $\varphi$ has the fibre
+
+$$
+\mathbf x(\psi) = \left(\cos\tfrac\eta2\,e^{i(\psi + \varphi)},\ \sin\tfrac\eta2\,e^{i\psi}\right),\qquad \psi\in[0, 2\pi)
+$$
+
+Stereographic projection from $(0, 0, 0, 1)$, $\mathbf p = (x_1, x_2, x_3)/(1 - x_4)$, maps each fibre to a
+circle in space, and any two circles are linked. The fibres over one latitude fill a torus, and four latitudes
+give four nested tori. Base points are spaced 20 per latitude so each circle stays visible. Outer latitudes have
+longer circles, so they get more particles.
+
+**Möbius strip and Klein bottle** are parametric surfaces $\mathbf P(u, v)$. A uniform $(u, v)$ is not uniform on
+the surface: the density goes as $1/|\mathbf P_u \times \mathbf P_v|$. On the narrow Möbius strip that factor
+barely varies, so uniform parameters are fine there. It does crowd the Klein bottle's narrow neck, and
+**rejection** fixes that: accept $(u, v)$ with probability $|\mathbf P_u \times \mathbf P_v|/J_{max}$, estimating
+the partial derivatives by finite differences. $J_{max} \approx 4.15$ was measured. Six tries accept nearly every
+particle, and the rare particle that fails all six keeps its last sample.
+
+**Dotted sphere:** 800 points on a Fibonacci lattice, $z_k = 1 - (2k + 1)/N$ and $\varphi_k = k\cdot 2.39996$
+(the golden angle, $\pi(3 - \sqrt5)$). That spreads them almost evenly with no seams. Each particle picks a
+node and a small Gaussian offset from it.
+
+**Implicit surfaces** are level sets $f(\mathbf q) = 0$:
+- gyroid: $\sin x\cos y + \sin y\cos z + \sin z\cos x$
+- Schwarz P: $\cos x + \cos y + \cos z$
+
+Both are triply periodic minimal surfaces. A particle starts at a random point in a ball of radius 7 (about one
+period) and takes five Newton steps along the gradient:
+
+$$
+\mathbf q \leftarrow \mathbf q - \frac{f(\mathbf q)\,\nabla f}{\max(|\nabla f|^2, 0.05)}
+$$
+
+This converges quadratically to the nearest sheet, and the floor on $|\nabla f|^2$ keeps the rare saddle point
+from flinging a particle away. Projected points cluster slightly where sheets lie close together, which reads as
+shading.
+
+**Text and images** are sampled on the CPU (`src/sim/sample.ts`):
+- Text is drawn with the display font onto a canvas. Every pixel with alpha above one half is a candidate.
+- An image is scaled to at most 512 px, and each pixel weighs its luminance squared, so particles gather on
+  the light.
+
+Both draw 65 536 samples by inverse-CDF sampling: build the running sum of the weights and look up uniform
+random numbers in it with a binary search. The GPU then picks a random sample per particle and jitters it
+across its pixel. Each sample carries its pixel's colour packed into the bits of `w`, which the "image colours"
+mode unpacks.
 
 ## Camera and the 3D cursor
 
@@ -245,6 +460,29 @@ $$
 
 Because the plane passes through the orbit target, a depth of 0 means "at the centre of what you're looking at",
 however far you zoom.
+
+**Views** are poses $(\theta, \phi, d, \mathbf t)$: they're stored in links and presets, and reached by gliding.
+A glide temporarily replaces the damping's time constant with its own. Before it starts, the goal yaw is moved by
+whole turns to within $\pi$ of the current one, so the camera takes the short way round however long it has
+auto-rotated.
+
+**Focus** (double-click) moves the target to the 3D cursor $\mathbf c$ without moving the eye. The new pose is
+read off the offset $\mathbf e - \mathbf c$: $d = |\mathbf e - \mathbf c|$,
+$\theta = \operatorname{atan2}(e_x - c_x, e_z - c_z)$ and $\phi = \arcsin((e_y - c_y)/d)$. Orbiting then
+circles the point you clicked.
+
+**Framing the swarm** (Z) needs its size, so the centroid pass also sums $|\mathbf p|^2$. The RMS radius is
+$\sigma = \sqrt{\langle|\mathbf p|^2\rangle - |\langle\mathbf p\rangle|^2}$, and samples are clamped to
+$|p_i| \le 100$ so a few escapees can't blow it up. A sphere of radius $r = 1.5\sigma$ just fits a cone of
+half-angle $\alpha$ at distance $d = r/\sin\alpha$, with $\alpha$ half the narrower of the two fields of view.
+
+**The tour** adds slow drifts on top of the pose, so input still works:
+- yaw turns at $0.12\,s$ rad/s;
+- pitch gains $0.32\sin(0.23\,t)$;
+- distance is scaled by $e^{0.28\sin(0.17\,t + 1.3)}$.
+
+The two frequencies are unrelated, so the path (a Lissajous figure) takes a long time to repeat. The drift's
+strength eases in and out with a 1.5 s time constant, so turning the tour on or off never jumps.
 
 ## Drawing particles
 
@@ -275,6 +513,26 @@ Colour comes from a three-stop gradient evaluated at speed $|\mathbf v|/R$, dept
 $\tfrac12 + (|\mathbf p - \mathbf e| - d)/R$, cursor distance $|\mathbf p - \mathbf c|/R$, or a per-particle
 random tag, with $R$ the colour range. "Direction" maps $\hat{\mathbf v}$ to RGB as $\hat{\mathbf v}/2 + 1/2$.
 Every particle's brightness is also scaled by $0.6 + 0.8\,\text{tag}$, which reads as texture.
+
+## Depth of field
+
+`src/render/particles.wgsl` (`blurRadius`)
+
+A thin lens with aperture $A$, focused at distance $f$, images a point at depth $z$ as a disc. In world units at
+the point's own depth, that disc's radius is
+
+$$
+r_{coc} = A\,\frac{|z - f|}{f}
+$$
+
+Sprites and streaks grow to $\max(r, r_{coc})$, capped at 40 px. A point spread over a larger disc carries the
+same light, so its brightness is scaled by $(r/r_{coc})^2$. Out-of-focus particles become faint, wide discs, as
+in a photograph. Points can't grow, so with depth of field on they are drawn as sprites at the 1.25 px minimum
+radius, divided by that sprite's integrated profile, $\int (1 - \rho^2)^2 = \tfrac\pi3 r^2$. Then switching
+depth of field on changes the sharpness but not the brightness: measured mean brightness differs by under 1%.
+
+The focus distance is the camera distance plus the focus offset. So focus follows the orbit target, and a
+double-click focuses the camera *and* the lens on the point you clicked.
 
 ## Trails
 
@@ -336,7 +594,19 @@ that traffic. That is why:
 
 - substeps loop in registers instead of running as separate passes,
 - the home buffer is read only when the home spring is on,
+- optional physics (flow fields, magnetism, obstacles, lifetimes) is compiled into separate pipeline variants
+  with WGSL `override` constants, so code that is off doesn't hold registers,
 - the next speed-up would be packing state into half precision (`f16`), not cheaper maths.
+
+The bytes moved depend on the data, not only the count. The GPU compresses memory losslessly, so a buffer full
+of zeros or repeats moves faster than one full of noise. At 4M particles, a resting swarm steps in about 1.4 ms
+and a moving one in about 2.7 ms. Writing random ages into the velocity's spare component, which is otherwise 0,
+cost a resting swarm 0.5 ms. That is why ages stay 0 until lifetimes are on.
+
+With the swarm moving, every new physics feature costs little. On the Galaxy preset at 4M:
+- every feature off: 2.72 ms;
+- a magnetic field, an obstacle, the shield, lifetimes or a flow, each on its own: 2.7–3.0 ms;
+- all of them at once: 2.9 ms.
 
 The **follow** mode's centroid uses a strided sample of 16 384 particles. Each workgroup sums its 256 in shared
 memory with a tree reduction ($\log_2 256 = 8$ steps), and the CPU adds the 64 partial sums. That is enough to

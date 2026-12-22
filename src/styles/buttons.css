@@ -1,16 +1,12 @@
-/* ── Icon buttons on glass, shared by the dock and the camera navigator ───── */
-:is(#dock, #nav) button {
+/* ── Buttons shared by the sidebar, the dock and the camera navigator ───────── */
+:is(#dock, #nav, .switch) button {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
-  padding: 0 10px 0 9px;
   border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
+  border-radius: var(--radius-control);
   color: var(--text-muted);
-  font: 500 13px var(--font-body);
   cursor: pointer;
   transition:
     background-color var(--dur-2) var(--ease-glass),
@@ -18,17 +14,21 @@
     box-shadow var(--dur-2) var(--ease-glass);
 }
 
-:is(#dock, #nav) button:hover {
-  background: var(--glass-hover);
+:is(#dock, #nav, .switch) button:hover {
+  background: var(--fill-hover);
   color: var(--text);
 }
 
-:is(#dock, #nav) button:focus-visible {
+:is(#dock, #nav, .switch) button:active {
+  background: var(--fill-active);
+}
+
+:is(#dock, #side, #nav, #panel-tabs) button:focus-visible {
   outline: 2px solid var(--light);
   outline-offset: 1px;
 }
 
-:is(#dock, #nav, #reveal) button svg,
+:is(#dock, #nav, .switch) button svg,
 #reveal svg {
   width: 20px;
   height: 20px;

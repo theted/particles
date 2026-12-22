@@ -1,0 +1,204 @@
+/* ── Sidebar: what is playing, the preset list, the readout ─────────────────── */
+#side {
+  position: fixed;
+  top: var(--gap);
+  left: var(--gap);
+  display: flex;
+  flex-direction: column;
+  width: var(--side-width);
+  max-height: calc(100vh - 3 * var(--gap) - var(--dock-height));
+  box-sizing: border-box;
+  border-radius: var(--radius-panel);
+}
+
+#mast {
+  padding: 15px 16px 14px;
+}
+
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 20px;
+  color: var(--light);
+  font: 600 10.5px/1 var(--font-body);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.eyebrow svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.flags {
+  display: flex;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.badge {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--light-soft);
+  box-shadow: inset 0 0 0 1px var(--light-rim);
+  color: var(--light-bright);
+  font: 600 10.5px/1.2 var(--font-body);
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+#preset-name {
+  margin: 12px 0 0;
+  font: 600 28px/1.08 var(--font-display);
+  letter-spacing: -0.015em;
+}
+
+#preset-note {
+  margin: 4px 0 0;
+  color: var(--text-subtle);
+  font-size: 12.5px;
+}
+
+#preset-edited {
+  color: var(--light);
+}
+
+.switch {
+  display: flex;
+  gap: 5px;
+  margin-top: 13px;
+}
+
+.switch button {
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px 0 9px;
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: 500 12.5px var(--font-body);
+}
+
+.switch svg {
+  width: 18px;
+  height: 18px;
+}
+
+.switch .icon {
+  width: 32px;
+  padding: 0;
+}
+
+.switch .end {
+  margin-left: auto;
+}
+
+#btn-list[aria-expanded='true'] .chevron {
+  transform: rotate(180deg);
+}
+
+#presets {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 8px 8px;
+  border-top: 1px solid var(--line);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: oklch(0.9 0.03 208 / 0.28) transparent;
+}
+
+body.list-hidden #presets {
+  display: none;
+}
+
+.group {
+  margin: 12px 8px 5px;
+  color: var(--text-subtle);
+  font: 600 10.5px/1 var(--font-body);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.preset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 7px 0 9px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 13px var(--font-body);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-2) var(--ease-glass),
+    color var(--dur-2) var(--ease-glass),
+    box-shadow var(--dur-2) var(--ease-glass);
+}
+
+.preset:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+.preset .swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.2);
+  transition: transform var(--dur-3) var(--ease-glass);
+}
+
+.preset[aria-current='true'] .swatch {
+  transform: scale(1.2);
+}
+
+.preset .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset[aria-current='true'] kbd {
+  color: var(--light-bright);
+}
+
+#hud {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 14px;
+  padding: 10px 16px 11px;
+  border-top: 1px solid var(--line);
+  color: var(--text-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#hud b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+#hud-gpu {
+  display: contents;
+}
+
+#hud-gpu[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  #side {
+    right: var(--gap);
+    width: auto;
+  }
+}

@@ -5,25 +5,65 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Millions of particles steered through 3D space with the mouse, simulated on the GPU with WebGPU." />
     <title>Particles</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23f7b98a'%3E%3Crect width='16' height='16' rx='4' fill='%230b1a24'/%3E%3Ccircle cx='8' cy='8' r='2.2'/%3E%3Ccircle cx='3.4' cy='4.8' r='1.2'/%3E%3Ccircle cx='12.4' cy='3.8' r='1'/%3E%3Ccircle cx='12.6' cy='11.4' r='1.3'/%3E%3Ccircle cx='4.4' cy='12.4' r='1'/%3E%3C/svg%3E"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400..700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Funnel+Display:wght@400..700&family=Funnel+Sans:wght@400..700&display=swap"
     />
   </head>
   <body class="booting">
     <canvas id="view" aria-label="Particle simulation. Left-drag to apply the force tool, right-drag or the arrow keys to orbit."></canvas>
 
-    <header id="hud" class="glass chrome">
-      <span class="readout"><b id="hud-fps">0</b> fps</span>
-      <span class="readout"><b id="hud-count">0</b> particles</span>
-      <span class="readout" id="hud-gpu" hidden>
-        <b id="hud-sim">0.0</b> ms sim <b id="hud-draw">0.0</b> ms draw
-      </span>
-      <span class="badge" id="hud-paused" hidden>Paused</span>
-      <span class="badge" id="hud-follow" hidden>Following</span>
-    </header>
+    <aside id="side" class="glass chrome">
+      <header id="mast">
+        <div class="eyebrow">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.2" /><circle cx="2.6" cy="4.4" r="1.2" /><circle cx="13" cy="3.2" r="1" />
+            <circle cx="13.4" cy="11.6" r="1.3" /><circle cx="4" cy="13" r="1" />
+          </svg>
+          <span>Particles</span>
+          <span class="flags">
+            <span class="badge" id="hud-paused" hidden>Paused</span>
+            <span class="badge" id="hud-follow" hidden>Following</span>
+          </span>
+        </div>
+        <h1 id="preset-name">Gravity well</h1>
+        <p id="preset-note"><span id="preset-group">Orbits</span><span id="preset-edited" hidden> · edited</span></p>
+        <div class="switch">
+          <button type="button" class="icon tip-below" id="btn-prev" data-tip="Previous preset (B)" aria-label="Previous preset">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6" /></svg>
+          </button>
+          <button type="button" class="icon tip-below" id="btn-next" data-tip="Next preset (N)" aria-label="Next preset">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6" /></svg>
+          </button>
+          <button type="button" class="tip-below" id="btn-shuffle" data-tip="A random preset in a random palette (S)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 7h3.5c5 0 6 10 11 10H21M3 17h3.5c1.6 0 2.8-1 3.8-2.4M21 7h-3.5c-1.6 0-2.8 1-3.8 2.4M18.5 4.5L21 7l-2.5 2.5M18.5 14.5L21 17l-2.5 2.5" />
+            </svg>
+            Shuffle
+          </button>
+          <button type="button" class="icon tip-below end" id="btn-list" data-tip="Preset list (G)" aria-label="Preset list" aria-expanded="true" aria-controls="presets">
+            <svg viewBox="0 0 24 24" aria-hidden="true" class="chevron"><path d="M6 9.5l6 6 6-6" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="presets" role="group" aria-label="Presets"></div>
+
+      <footer id="hud">
+        <span class="stat"><b id="hud-fps">0</b> fps</span>
+        <span class="stat"><b id="hud-count">0</b> particles</span>
+        <span id="hud-gpu" hidden>
+          <span class="stat"><b id="hud-sim">0.0</b> ms sim</span>
+          <span class="stat"><b id="hud-draw">0.0</b> ms draw</span>
+        </span>
+      </footer>
+    </aside>
 
     <div id="nav" class="chrome" role="group" aria-label="Camera">
       <div class="compass glass">
@@ -52,7 +92,10 @@
       </div>
     </div>
 
-    <aside id="panel" class="glass chrome"><div id="panel-scroll"></div></aside>
+    <aside id="panel" class="glass chrome" aria-label="Settings">
+      <div id="panel-tabs" role="tablist" aria-label="Settings sections"></div>
+      <div id="panel-scroll"></div>
+    </aside>
 
     <nav id="dock" class="glass chrome" aria-label="Tools">
       <div class="tools" role="radiogroup" aria-label="Force tool">
@@ -76,6 +119,13 @@
           </svg>
           <span class="label">Swirl</span> <kbd>E</kbd>
         </button>
+        <button type="button" role="radio" data-tool="3" data-tip="A solid ball that pushes particles aside">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="5.5" />
+            <path d="M5.2 6.6a9 9 0 0 0 0 10.8M18.8 6.6a9 9 0 0 1 0 10.8" />
+          </svg>
+          <span class="label">Shield</span> <kbd>D</kbd>
+        </button>
       </div>
       <span class="divider" aria-hidden="true"></span>
       <button type="button" class="icon" id="btn-pause" data-tip="Pause (Space)" aria-label="Pause">
@@ -97,8 +147,20 @@
         </svg>
         <span id="pin-count">0</span>
       </button>
+      <button type="button" class="icon" id="btn-photo" data-tip="Save an image (P)" aria-label="Save an image">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.4-2h6.2l1.4 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" />
+          <circle cx="12" cy="13" r="3.2" />
+        </svg>
+      </button>
       <span class="divider" aria-hidden="true"></span>
-      <button type="button" class="icon" id="btn-help" data-tip="Controls (?)" aria-label="Show controls" aria-pressed="true">
+      <button type="button" class="icon view" id="btn-panel" data-tip="Settings (T)" aria-label="Settings" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1" />
+          <circle cx="15" cy="7" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="17" r="2" />
+        </svg>
+      </button>
+      <button type="button" class="icon view" id="btn-help" data-tip="Controls (?)" aria-label="Show controls" aria-pressed="true">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="9" /><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.5" /><circle cx="12" cy="16.8" r=".9" class="fill" />
         </svg>
@@ -115,35 +177,20 @@
     </nav>
 
     <section id="help" class="glass chrome" aria-label="Controls">
-      <div>
-        <h3>Forces</h3>
-        <ul>
-          <li><b>Left drag</b> the force tool at the 3D cursor, <kbd>Shift</kbd> inverts it</li>
-          <li><kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> attract, repel, swirl</li>
-          <li><kbd>[</kbd> <kbd>]</kbd> or <b>Alt + wheel</b> cursor depth</li>
-          <li><b>Ctrl + click</b> pins an attractor, <kbd>Backspace</kbd> <kbd>X</kbd> remove</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Camera</h3>
-        <ul>
-          <li><b>Right drag</b>, arrow keys or two fingers orbit</li>
-          <li><b>Middle drag</b> or <kbd>Shift</kbd> + arrows pan</li>
-          <li><b>Wheel</b>, pinch or <kbd>+</kbd> <kbd>−</kbd> zoom</li>
-          <li><b>Drag the compass</b>, or click an axis to look along it</li>
-          <li><kbd>C</kbd> reset, <kbd>F</kbd> follow, <kbd>A</kbd> auto-rotate</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Keys</h3>
-        <ul>
-          <li><kbd>Space</kbd> pause, <kbd>.</kbd> step</li>
-          <li><kbd>R</kbd> reseed, <kbd>M</kbd> morph</li>
-          <li><kbd>1</kbd> to <kbd>9</kbd> presets</li>
-          <li><kbd>H</kbd> hide everything, <kbd>Esc</kbd> back</li>
-          <li><kbd>Shift</kbd> + <kbd>F</kbd> full screen, <kbd>?</kbd> this card</li>
-        </ul>
-      </div>
+      <h2>Controls</h2>
+      <dl>
+        <div><dt>Left drag</dt><dd>Force tool at the 3D cursor. <kbd>Shift</kbd> inverts it.</dd></div>
+        <div><dt>Right drag</dt><dd>Orbit. Middle drag pans. Double-click: orbit around that point.</dd></div>
+        <div><dt>Wheel</dt><dd>Zoom. <kbd>Alt</kbd> + wheel or <kbd>[</kbd> <kbd>]</kbd>: cursor depth.</dd></div>
+        <div><dt>Ctrl+click</dt><dd>Pin an attractor. <kbd>Backspace</kbd> undoes, <kbd>X</kbd> clears.</dd></div>
+        <div><dt>Tools</dt><dd><kbd>Q</kbd> attract, <kbd>W</kbd> repel, <kbd>E</kbd> swirl, <kbd>D</kbd> shield</dd></div>
+        <div><dt>Presets</dt><dd><kbd>N</kbd> next, <kbd>B</kbd> back, <kbd>S</kbd> shuffle, <kbd>1</kbd> to <kbd>0</kbd> jump</dd></div>
+        <div><dt>Time</dt><dd><kbd>Space</kbd> pause, <kbd>.</kbd> step, <kbd>R</kbd> reseed, <kbd>M</kbd> morph</dd></div>
+        <div><dt>Camera</dt><dd>Arrows orbit, <kbd>Shift</kbd> + arrows pan, <kbd>+</kbd> <kbd>−</kbd> zoom. Click a compass axis to look along it.</dd></div>
+        <div><dt>View</dt><dd><kbd>Z</kbd> frame, <kbd>F</kbd> follow, <kbd>A</kbd> auto-rotate, <kbd>V</kbd> tour, <kbd>C</kbd> reset, <kbd>P</kbd> save an image</dd></div>
+        <div><dt>Interface</dt><dd><kbd>G</kbd> presets, <kbd>T</kbd> settings, <kbd>H</kbd> hide all, <kbd>Shift</kbd> + <kbd>F</kbd> full screen, <kbd>?</kbd> this card</dd></div>
+        <div class="touch-only"><dt>Touch</dt><dd>One finger: force tool. Hold: pin. Double tap: focus. Two fingers: orbit and pinch. Three: pan.</dd></div>
+      </dl>
     </section>
 
     <button type="button" id="reveal" class="glass" aria-label="Show the interface">

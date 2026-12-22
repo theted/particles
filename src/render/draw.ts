@@ -48,7 +48,7 @@ export class Renderer {
   private height = 0;
   private current = 0;
 
-  private readonly renderData = new Float32Array(64);
+  private readonly renderData = new Float32Array(68);
   private readonly postData = new Float32Array(8);
   private readonly gizmoData = new Float32Array(20 + MAX_MARKERS * 8);
   private readonly renderUniform: GPUBuffer;
@@ -95,6 +95,7 @@ export class Renderer {
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
     const particlePipeline = (name: string, topology: GPUPrimitiveTopology) =>
@@ -199,10 +200,15 @@ export class Renderer {
           { binding: 0, resource: { buffer: this.renderUniform } },
           { binding: 1, resource: { buffer: particles.pos } },
           { binding: 2, resource: { buffer: particles.vel } },
+          { binding: 3, resource: { buffer: particles.home } },
         ],
       });
     }
-    this.writeUniforms(f, particles.count);
+    // 1px points can't grow into blur discs: with depth of field they are drawn as sprites.
+    const mode = Math.min(Math.max(Math.round(p.render.mode), 0), 2);
+    const dof = p.camera.aperture > 0;
+    const pipeline = mode === 0 && dof ? 1 : mode;
+    this.writeUniforms(f, particles.count, mode === 0 && dof);
 
     const cur = this.current;
     const next = 1 - cur;
@@ -213,10 +219,9 @@ export class Renderer {
       colorAttachments: [{ view: this.accumViews[cur], loadOp: 'load', storeOp: 'store' }],
       timestampWrites: f.timer?.renderBegin,
     });
-    const mode = Math.min(Math.max(Math.round(p.render.mode), 0), 2);
-    pass.setPipeline(this.particlePipelines[mode]);
+    pass.setPipeline(this.particlePipelines[pipeline]);
     pass.setBindGroup(0, this.particleGroup);
-    if (mode === 0) pass.draw(particles.count);
+    if (pipeline === 0) pass.draw(particles.count);
     else pass.draw(6, particles.count);
     pass.end();
 
@@ -269,7 +274,8 @@ export class Renderer {
     pass.end();
   }
 
-  private writeUniforms(f: RenderFrame, count: number): void {
+  /** `pointSprites`: 1px points drawn with the sprite pipeline (for depth of field). */
+  private writeUniforms(f: RenderFrame, count: number, pointSprites: boolean): void {
     const { params: p, camera, cursor } = f;
     const { render: rp, bloom } = p;
     const color = (c: { r: number; g: number; b: number }) => [c.r, c.g, c.b, 0];
@@ -282,13 +288,16 @@ export class Renderer {
     const px = f.pixelScale;
     const intensity = ((rp.intensity * (1 << 20)) / count) * (rp.mode === 0 ? px * px : 1);
     r.set([this.width, this.height, MIN_SPRITE_PX * px, 0], 32);
-    r.set([rp.size, intensity, rp.colorMode, rp.colorRange], 36);
+    r.set([pointSprites ? 0 : rp.size, intensity, rp.colorMode, rp.colorRange], 36);
     r.set(color(rp.colorA), 40);
     r.set(color(rp.colorB), 44);
     r.set(color(rp.colorC), 48);
     r.set([cursor[0], cursor[1], cursor[2], 0], 52);
     r.set([camera.eye[0], camera.eye[1], camera.eye[2], camera.distance], 56);
     r.set([rp.streakLength, rp.streakWidth * px, 0, 0], 60);
+    // The focus sits on the orbit target, nudged by the focus setting.
+    const focus = Math.max(camera.distance + p.camera.focus, 0.01);
+    r.set([p.emit.life > 0 ? 1 : 0, p.camera.aperture, focus, 0], 64);
     this.device.queue.writeBuffer(this.renderUniform, 0, r);
 
     this.postData.set([
