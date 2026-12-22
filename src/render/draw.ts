@@ -4,14 +4,17 @@ import postCode from './post.wgsl?raw';
 import type { OrbitCamera } from '../camera';
 import { shaderModule } from '../gpu/device';
 import type { GpuTimer } from '../gpu/timer';
-import type { Params } from '../params';
+import { LIGHT_NONE, type Params } from '../params';
+import { lightVector } from '../sim/field';
 import type { ParticleSystem } from '../sim/particles';
 
 const HDR: GPUTextureFormat = 'rgba16float';
 const MAX_BLOOM_LEVELS = 6;
 const MAX_MARKERS = 18;
 const MIN_SPRITE_PX = 1.25;
-/** Subtracted from the trail every frame, so faint trails reach zero instead of sticking in fp16. */
+/** The window height, in CSS pixels, that preset intensities are tuned for. */
+const REFERENCE_HEIGHT = 860;
+/** Subtracted from the trail 60 times a second, so faint trails reach zero instead of sticking in fp16. */
 const FADE_EPS = 0.0015;
 
 const additive: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
@@ -28,8 +31,10 @@ export interface RenderFrame {
   params: Params;
   camera: OrbitCamera;
   cursor: ArrayLike<number>;
-  /** Trail decay for this frame: 0 clears the trails. */
-  trailDecay: number;
+  /** Seconds since the last frame, so trails last as long on any display. */
+  dt: number;
+  /** Drop the trails: they belong to a viewpoint the camera has left. */
+  clearTrails: boolean;
   markers: Marker[];
   /** Device pixels per CSS pixel (devicePixelRatio times the resolution setting). */
   pixelScale: number;
@@ -47,9 +52,11 @@ export class Renderer {
   private width = 0;
   private height = 0;
   private current = 0;
+  /** How much of the last frame is in the accumulation buffer this one is drawn onto. */
+  private carried = 0;
 
-  private readonly renderData = new Float32Array(64);
-  private readonly postData = new Float32Array(8);
+  private readonly renderData = new Float32Array(80);
+  private readonly postData = new Float32Array(12);
   private readonly gizmoData = new Float32Array(20 + MAX_MARKERS * 8);
   private readonly renderUniform: GPUBuffer;
   private readonly postUniform: GPUBuffer;
@@ -68,7 +75,7 @@ export class Renderer {
   private readonly dummyView: GPUTextureView;
 
   private particleGroup?: GPUBindGroup;
-  private particleGeneration = -1;
+  private particleGroupFor = '';
   private accum: GPUTexture[] = [];
   private accumViews: GPUTextureView[] = [];
   private bloom?: GPUTexture;
@@ -95,6 +102,10 @@ export class Renderer {
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.VERTEX, texture: { viewDimension: '3d' } },
+        { binding: 5, visibility: GPUShaderStage.VERTEX, texture: { viewDimension: '3d' } },
+        { binding: 6, visibility: GPUShaderStage.VERTEX, sampler: {} },
       ],
     });
     const particlePipeline = (name: string, topology: GPUPrimitiveTopology) =>
@@ -191,18 +202,28 @@ export class Renderer {
 
   render(encoder: GPUCommandEncoder, target: GPUTextureView, particles: ParticleSystem, f: RenderFrame): void {
     const p = f.params;
-    if (particles.generation !== this.particleGeneration) {
-      this.particleGeneration = particles.generation;
+    const { field } = particles;
+    const key = `${particles.generation} ${field.generation}`;
+    if (key !== this.particleGroupFor) {
+      this.particleGroupFor = key;
       this.particleGroup = this.device.createBindGroup({
         layout: this.particleLayout,
         entries: [
           { binding: 0, resource: { buffer: this.renderUniform } },
           { binding: 1, resource: { buffer: particles.pos } },
           { binding: 2, resource: { buffer: particles.vel } },
+          { binding: 3, resource: { buffer: particles.home } },
+          { binding: 4, resource: field.shade },
+          { binding: 5, resource: field.smooth },
+          { binding: 6, resource: field.sampler },
         ],
       });
     }
-    this.writeUniforms(f, particles.count);
+    // 1px points can't grow into blur discs: with depth of field they are drawn as sprites.
+    const mode = Math.min(Math.max(Math.round(p.render.mode), 0), 2);
+    const dof = p.camera.aperture > 0;
+    const pipeline = mode === 0 && dof ? 1 : mode;
+    this.writeUniforms(f, particles.count, mode === 0 && dof);
 
     const cur = this.current;
     const next = 1 - cur;
@@ -213,10 +234,9 @@ export class Renderer {
       colorAttachments: [{ view: this.accumViews[cur], loadOp: 'load', storeOp: 'store' }],
       timestampWrites: f.timer?.renderBegin,
     });
-    const mode = Math.min(Math.max(Math.round(p.render.mode), 0), 2);
-    pass.setPipeline(this.particlePipelines[mode]);
+    pass.setPipeline(this.particlePipelines[pipeline]);
     pass.setBindGroup(0, this.particleGroup);
-    if (mode === 0) pass.draw(particles.count);
+    if (pipeline === 0) pass.draw(particles.count);
     else pass.draw(6, particles.count);
     pass.end();
 
@@ -269,7 +289,8 @@ export class Renderer {
     pass.end();
   }
 
-  private writeUniforms(f: RenderFrame, count: number): void {
+  /** `pointSprites`: 1px points drawn with the sprite pipeline (for depth of field). */
+  private writeUniforms(f: RenderFrame, count: number, pointSprites: boolean): void {
     const { params: p, camera, cursor } = f;
     const { render: rp, bloom } = p;
     const color = (c: { r: number; g: number; b: number }) => [c.r, c.g, c.b, 0];
@@ -280,26 +301,48 @@ export class Renderer {
     // Intensity is per million particles, so changing the count changes detail, not brightness.
     // 1px points also spread thinner on dense displays: compensate by the pixel area.
     const px = f.pixelScale;
-    const intensity = ((rp.intensity * (1 << 20)) / count) * (rp.mode === 0 ? px * px : 1);
+    // `trail` is the decay per 60th of a second. A still picture settles where each frame adds
+    // what the last one lost, at intensity / (1 - trail). Adding (1 - carried) / (1 - trail) of
+    // the intensity keeps it there at any frame rate, and while the trails are being dropped.
+    const decay = f.clearTrails || rp.trail <= 0 ? 0 : rp.trail ** (f.dt * 60);
+    const refill = (1 - this.carried) / (1 - Math.min(rp.trail, 0.999));
+    // A settled picture has also lost FADE_EPS a frame, over and over. One drawn on a clean buffer
+    // hasn't, which shows on faint, long trails: take the same amount off.
+    const settled = this.carried === 0 && rp.trail > 0 ? FADE_EPS / (1 - Math.min(rp.trail, 0.999)) : 0;
+    this.carried = decay;
+    // Points and streaks have a size in pixels while the swarm grows with the window, so a taller
+    // window spreads their light over more pixels: make up for that too. Sprites grow with it.
+    const window = rp.mode === 1 ? 1 : (this.height / px / REFERENCE_HEIGHT) ** 2;
+    const intensity = ((rp.intensity * (1 << 20)) / count) * (rp.mode === 0 ? px * px : 1) * window * refill;
     r.set([this.width, this.height, MIN_SPRITE_PX * px, 0], 32);
-    r.set([rp.size, intensity, rp.colorMode, rp.colorRange], 36);
+    r.set([pointSprites ? 0 : rp.size, intensity, rp.colorMode, rp.colorRange], 36);
     r.set(color(rp.colorA), 40);
     r.set(color(rp.colorB), 44);
     r.set(color(rp.colorC), 48);
     r.set([cursor[0], cursor[1], cursor[2], 0], 52);
     r.set([camera.eye[0], camera.eye[1], camera.eye[2], camera.distance], 56);
     r.set([rp.streakLength, rp.streakWidth * px, 0, 0], 60);
+    // The focus sits on the orbit target, nudged by the focus setting.
+    const focus = Math.max(camera.distance + p.camera.focus, 0.01);
+    r.set([p.emit.life > 0 ? 1 : 0, p.camera.aperture, focus, Math.max(p.swarm.reach, 0.1)], 64);
+    const { light } = p;
+    const lit = light.mode !== LIGHT_NONE;
+    r.set(lightVector(p, cursor), 68);
+    r.set([light.color.r, light.color.g, light.color.b].map((c) => c * light.brightness), 72);
+    r.set([light.ambient], 75);
+    r.set([lit ? 1 : 0, lit && light.shadow > 0 ? 1 : 0, light.occlusion > 0 ? 1 : 0, 0], 76);
     this.device.queue.writeBuffer(this.renderUniform, 0, r);
 
     this.postData.set([
       rp.exposure,
-      f.trailDecay,
-      FADE_EPS,
+      decay,
+      FADE_EPS * f.dt * 60,
       bloom.intensity,
       bloom.threshold,
       Math.max(bloom.threshold * 0.5, 1e-3),
       bloom.radius,
       bloom.enabled ? 1 : 0,
+      settled,
     ]);
     this.device.queue.writeBuffer(this.postUniform, 0, this.postData);
 

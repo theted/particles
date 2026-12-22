@@ -1,4 +1,4 @@
-import type { Params } from './params';
+import { PRESETS, presetSwatch, type Params } from './params';
 import { countLabel } from './ui';
 
 export interface ChromeActions {
@@ -10,6 +10,10 @@ export interface ChromeActions {
   toggleHelp(): void;
   toggleUi(): void;
   toggleFullscreen(): void;
+  preset(index: number): void;
+  stepPreset(direction: number): void;
+  shuffle(): void;
+  photo(): void;
 }
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -21,7 +25,8 @@ const PEEK_PX = 140;
 
 /**
  * Everything around the canvas except the Tweakpane panel and the camera navigator: the
- * readout, the tool dock, the controls card, toasts and hiding it all. The page markup
+ * sidebar (current preset, preset list, readout), the tool dock, the controls card, toasts
+ * and hiding it all. The page markup
  * lives in index.html; this keeps it in step with params.
  */
 export class Chrome {
@@ -29,6 +34,10 @@ export class Chrome {
   private readonly canvas = byId<HTMLCanvasElement>('view');
   private readonly tools = [...document.querySelectorAll<HTMLButtonElement>('#dock [data-tool]')];
   private readonly swirl = document.querySelector('#dock .swirl') as SVGElement;
+  private readonly title = byId('preset-name');
+  private readonly group = byId('preset-group');
+  private readonly edited = byId('preset-edited');
+  private readonly items: HTMLButtonElement[];
   private readonly fps = byId('hud-fps');
   private readonly count = byId('hud-count');
   private readonly sim = byId('hud-sim');
@@ -53,6 +62,7 @@ export class Chrome {
     click('btn-reseed', actions.reseed);
     click('btn-follow', actions.toggleFollow);
     click('btn-pins', actions.clearPins);
+    click('btn-photo', actions.photo);
     click('btn-help', actions.toggleHelp);
     click('btn-fullscreen', actions.toggleFullscreen);
     click('btn-hide', actions.toggleUi);
@@ -68,9 +78,49 @@ export class Chrome {
       fullscreen.dataset.tip = on ? 'Leave full screen (Shift+F)' : 'Full screen (Shift+F)';
     });
 
+    click('btn-prev', () => actions.stepPreset(-1));
+    click('btn-next', () => actions.stepPreset(1));
+    click('btn-shuffle', actions.shuffle);
+    click('btn-list', () => this.toggleList());
+    click('btn-panel', () => this.togglePanel());
+
+    const list = byId('presets');
+    let group = '';
+    this.items = PRESETS.map((preset, i) => {
+      if (preset.group !== group) {
+        group = preset.group;
+        const heading = document.createElement('div');
+        heading.className = 'group';
+        heading.textContent = group;
+        list.append(heading);
+      }
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'preset';
+      const swatch = document.createElement('span');
+      swatch.className = 'swatch';
+      swatch.style.background = presetSwatch(preset.patch);
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = preset.name;
+      item.append(swatch, name);
+      if (i < 10) {
+        const key = document.createElement('kbd');
+        key.textContent = String((i + 1) % 10);
+        item.append(key);
+      }
+      item.addEventListener('click', () => actions.preset(i));
+      list.append(item);
+      return item;
+    });
+
+    // Narrow windows start with the canvas clear.
+    this.setList(!matchMedia('(max-width: 980px)').matches);
+    this.setPanel(!matchMedia('(max-width: 640px)').matches);
+
     // A mouse click must not leave focus on a button: Space and Enter would then press it
     // again instead of reaching the keyboard shortcuts. Keyboard focus still works.
-    for (const root of [byId('dock'), byId('panel'), byId('nav'), byId('reveal')]) {
+    for (const root of [byId('dock'), byId('panel'), byId('side'), byId('nav'), byId('reveal')]) {
       root.addEventListener('mousedown', (e) => {
         if ((e.target as Element).closest('button')) e.preventDefault();
       });
@@ -114,6 +164,26 @@ export class Chrome {
     this.canvas.classList.toggle('plain-cursor', !p.render.gizmos);
   }
 
+  /** Shows which preset is playing (-1: none) and whether its settings have been changed. */
+  setPreset(index: number, edited: boolean): void {
+    const preset = index < 0 ? undefined : PRESETS[index];
+    const name = preset?.name ?? 'Custom';
+    this.items.forEach((b, i) => b.setAttribute('aria-current', String(i === index)));
+    this.group.textContent = preset?.group ?? 'Your own settings';
+    this.edited.hidden = !(preset && edited);
+    if (name === this.title.textContent) return;
+
+    this.title.textContent = name;
+    document.title = preset ? `${name} · Particles` : 'Particles';
+    this.items[index]?.scrollIntoView({ block: 'nearest' });
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      this.title.animate(
+        [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+    }
+  }
+
   stats(fps: number, particles: number, simMs: number, drawMs: number): void {
     this.fps.textContent = fps.toFixed(0);
     this.count.textContent = countLabel(particles);
@@ -139,6 +209,14 @@ export class Chrome {
     this.help.setAttribute('aria-pressed', String(visible));
   }
 
+  toggleList(): void {
+    this.setList(this.body.classList.contains('list-hidden'));
+  }
+
+  togglePanel(): void {
+    this.setPanel(this.body.classList.contains('panel-hidden'));
+  }
+
   get uiVisible(): boolean {
     return !this.body.classList.contains('ui-hidden');
   }
@@ -154,5 +232,16 @@ export class Chrome {
     if (visible) return;
     this.toastEl.classList.remove('show');
     this.hintTimer = window.setTimeout(() => this.body.classList.remove('hint'), 2600);
+  }
+
+  private setList(open: boolean): void {
+    this.body.classList.toggle('list-hidden', !open);
+    byId('btn-list').setAttribute('aria-expanded', String(open));
+    if (open) this.items.find((b) => b.getAttribute('aria-current') === 'true')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private setPanel(open: boolean): void {
+    this.body.classList.toggle('panel-hidden', !open);
+    byId('btn-panel').setAttribute('aria-pressed', String(open));
   }
 }

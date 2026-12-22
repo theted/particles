@@ -4,13 +4,14 @@
 
 struct Post {
   exposure: f32,
-  decay: f32,     // trail decay per frame (0 clears)
+  decay: f32,     // trail decay this frame (0 clears)
   fadeEps: f32,   // subtracted per frame so faint trails reach zero in half precision
   bloomIntensity: f32,
   threshold: f32,
   knee: f32,
   radius: f32,
   bloomOn: f32,
+  settled: f32,   // what fading would have taken off by now, for a frame drawn without trails
 }
 
 @group(0) @binding(0) var<uniform> P: Post;
@@ -89,6 +90,11 @@ fn toSrgb(c: vec3f) -> vec3f {
   return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
 }
 
+// Interleaved gradient noise (Jimenez): an even spread of thresholds over any few pixels.
+fn threshold(px: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715))));
+}
+
 struct ToneOut {
   @location(0) color: vec4f,
   @location(1) trail: vec4f,
@@ -96,13 +102,14 @@ struct ToneOut {
 
 @fragment
 fn fs_tonemap(in: FsIn) -> ToneOut {
-  let hdr = textureLoad(src, vec2i(in.pos.xy), 0).rgb;
+  let hdr = max(textureLoad(src, vec2i(in.pos.xy), 0).rgb - P.settled, vec3f(0.0));
   var c = hdr;
   if (P.bloomOn > 0.5) {
     c += textureSampleLevel(bloomTex, samp, in.uv, 0.0).rgb * P.bloomIntensity;
   }
   var o: ToneOut;
-  o.color = vec4f(toSrgb(aces(c * P.exposure)), 1.0);
+  // Dither by up to half a level before the screen rounds to 8 bits, or dim glows show as bands.
+  o.color = vec4f(toSrgb(aces(c * P.exposure)) + (threshold(in.pos.xy) - 0.5) / 255.0, 1.0);
   o.trail = vec4f(max(hdr * P.decay - P.fadeEps, vec3f(0.0)), 1.0);
   return o;
 }
